@@ -1,44 +1,66 @@
-import { loadDb, saveDb, uid } from "./fakeDb";
+import { api } from "./api";
 
-export function listUsers({ role = "", search = "" } = {}) {
-  const db = loadDb();
-  const q = search.trim().toLowerCase();
-
-  return db.users
-    .filter(u => (!role || u.role === role))
-    .filter(u => (!q || u.username.toLowerCase().includes(q)));
+// unwrap helper
+function unwrapList(resData) {
+  if (Array.isArray(resData)) return resData;
+  if (Array.isArray(resData?.data)) return resData.data;
+  if (Array.isArray(resData?.data?.data)) return resData.data.data;
+  return [];
+}
+function unwrapItem(resData) {
+  return resData?.data ?? resData;
 }
 
-export function createUser({ role, username, password }) {
-  const db = loadDb();
-  const clean = username.trim().toLowerCase();
+/**
+ * ADMIN: list semua user
+ * GET /api/admin/users
+ * Catatan: backend kamu belum support filter role/search, jadi kita filter di frontend.
+ */
+export async function listUsers({ role = "", search = "" } = {}) {
+  const res = await api.get("/admin/users");
+  let rows = unwrapList(res.data);
 
-  if (!clean) throw new Error("Username wajib diisi.");
-  if (!password || password.length < 4) throw new Error("Password minimal 4 karakter.");
-  if (!["driver", "technician"].includes(role)) throw new Error("Role tidak valid.");
-
-  const exists = db.users.some(u => u.username.toLowerCase() === clean);
-  if (exists) throw new Error("Username sudah dipakai. Harus unik.");
-
-  const user = { id: uid("u"), role, username: clean, active: true };
-  db.users.unshift(user);
-  saveDb(db);
-
-  // password dummy tidak disimpan (karena dummy mode)
-  return user;
+  // filter client-side biar sesuai UI kamu
+  if (role) rows = rows.filter((u) => u.role === role);
+  if (search) {
+    const q = search.trim().toLowerCase();
+    rows = rows.filter((u) => (u.username || "").toLowerCase().includes(q));
+  }
+  return rows;
 }
 
-export function toggleUserActive(id) {
-  const db = loadDb();
-  const u = db.users.find(x => x.id === id);
-  if (!u) throw new Error("User tidak ditemukan.");
-  u.active = !u.active;
-  saveDb(db);
-  return u;
+/**
+ * ADMIN: create user
+ * POST /api/admin/users
+ * backend minta: username, password, role
+ */
+export async function createUser({ role, username, login_key }) {
+  const payload = {
+    role,
+    username,
+    password: login_key, // mapping UI "login key" -> backend "password"
+  };
+  const res = await api.post("/admin/users", payload);
+  return unwrapItem(res.data);
 }
 
-export function deleteUser(id) {
-  const db = loadDb();
-  db.users = db.users.filter(u => u.id !== id);
-  saveDb(db);
+/**
+ * ADMIN: update user (toggle aktif/nonaktif)
+ * PUT /api/admin/users/{id}
+ */
+export async function toggleUserActive(id, nextIsActive) {
+  if (!id) throw new Error("ID user kosong.");
+  const payload = { is_active: !!nextIsActive };
+  const res = await api.put(`/admin/users/${id}`, payload);
+  return unwrapItem(res.data);
+}
+
+/**
+ * ADMIN: delete user
+ * DELETE /api/admin/users/{id}
+ */
+export async function deleteUser(id) {
+  if (!id) throw new Error("ID user kosong.");
+  const res = await api.delete(`/admin/users/${id}`);
+  return res.data;
 }

@@ -1,28 +1,21 @@
-import { loadDb, saveDb, uid } from "./fakeDb";
+import { api } from "./api";
 
-export function listVehicles(search = "") {
-  const db = loadDb();
-  const q = search.trim().toLowerCase();
-  return db.vehicles.filter(v =>
-    !q || v.brand.toLowerCase().includes(q) || v.plate.toLowerCase().includes(q)
-  );
+export async function listVehicles() {
+  const res = await api.get("/admin/vehicles");
+  return res.data;
 }
 
-export function createVehicle({ brand, plate }) {
-  const db = loadDb();
-  const cleanPlate = plate.trim().toUpperCase();
-
-  const exists = db.vehicles.some(v => v.plate.toUpperCase() === cleanPlate);
-  if (exists) throw new Error("Plat nomor sudah digunakan. Harus unik.");
-
-  const newV = { id: uid("v"), brand: brand.trim(), plate: cleanPlate };
-  db.vehicles.unshift(newV);
-  saveDb(db);
-  return newV;
+export async function createVehicle(payload) {
+  const res = await api.post("/admin/vehicles", payload);
+  return res.data;
 }
 
-export function deleteVehicle(id) {
-  const db = loadDb();
-  db.vehicles = db.vehicles.filter(v => v.id !== id);
-  saveDb(db);
+export async function updateVehicle(id, payload) {
+  const res = await api.put(`/admin/vehicles/${id}`, payload);
+  return res.data;
+}
+
+export async function deleteVehicle(id) {
+  const res = await api.delete(`/admin/vehicles/${id}`);
+  return res.data;
 }

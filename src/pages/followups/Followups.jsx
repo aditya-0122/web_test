@@ -1,94 +1,179 @@
-import { useMemo, useState } from "react";
-import { listFollowups, setFollowupStatus, hasRepairForFollowup } from "../../services/followupsService";
-import { generateRepairFromFollowup } from "../../services/repairsService";
+import { useEffect, useState } from "react";
+import {
+  listFollowupReports,
+  getDamageReport,
+  completeDamageReport,
+} from "../../services/followupsService";
 
 export default function Followups() {
-  const [filter, setFilter] = useState("PENDING");
+  const [rows, setRows] = useState([]);
   const [selected, setSelected] = useState(null);
   const [adminNote, setAdminNote] = useState("");
   const [msg, setMsg] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  const followups = useMemo(() => listFollowups({ status: filter }), [filter, msg]);
-
-  const open = (f) => {
-    setSelected(f);
-    setAdminNote(f.adminNote || "");
-    setMsg("");
-  };
-
-  const actStatus = (status) => {
+  const fmt = (iso) => {
+    if (!iso) return "-";
     try {
-      setFollowupStatus({ id: selected.id, status, adminNote });
-      setSelected(null);
-      setMsg("OK");
-    } catch (e) {
-      setMsg(e.message || "Gagal.");
-    }
-  };
-
-  const actGenerate = () => {
-    try {
-      generateRepairFromFollowup(selected.id);
-      setSelected(null);
-      setMsg("OK");
-    } catch (e) {
-      setMsg(e.message || "Gagal.");
+      return new Date(iso).toLocaleString();
+    } catch {
+      return iso;
     }
   };
 
   const statusColor = (s) => {
-    if (s === "PENDING") return "#f59e0b";
-    if (s === "APPROVED") return "#2563eb";
-    if (s === "DONE") return "#16a34a";
-    return "#b00020";
+    if (s === "proses") return "#f59e0b";
+    if (s === "butuh_followup_admin") return "#2563eb";
+    if (s === "selesai") return "#16a34a";
+    return "#b00020"; 
+  };
+  
+  const lastResponse = (report) => {
+    const arr = report?.technicianResponses || report?.technician_responses || [];
+    if (!Array.isArray(arr) || arr.length === 0) return null;
+    return arr[arr.length - 1];
+  };
+
+  const vehicleLabel = (r) =>
+    r?.vehicle?.plate_number
+      ? `${r.vehicle.plate_number}${r.vehicle.brand ? ` (${r.vehicle.brand})` : ""}`
+      : `Vehicle #${r?.vehicle_id ?? "-"}`;
+
+  const driverLabel = (r) =>
+    r?.driver?.username ? r.driver.username : `Driver #${r?.driver_id ?? "-"}`;
+
+  const techLabel = (resp) =>
+    resp?.technician?.username
+      ? resp.technician.username
+      : resp?.technician_id
+      ? `Teknisi #${resp.technician_id}`
+      : "-";
+
+  const load = async () => {
+    setMsg("");
+    setLoading(true);
+    try {
+      const data = await listFollowupReports();
+      setRows(Array.isArray(data) ? data : []);
+    } catch (e) {
+      setMsg(`❌ ${e.message || "Gagal memuat data."}`);
+      setRows([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const open = async (r) => {
+    setMsg("");
+    setSelected(null);
+    setAdminNote("");
+    setLoading(true);
+    try {
+      const full = await getDamageReport(r.id);
+      setSelected(full);
+
+      // default note: ambil note terakhir (opsional) biar admin tinggal tambah
+      const last = lastResponse(full);
+      setAdminNote(last?.note || "");
+    } catch (e) {
+      setMsg(`❌ ${e.message || "Gagal ambil detail."}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const complete = async () => {
+    if (!selected?.id) return;
+    setMsg("");
+    setLoading(true);
+    try {
+      await completeDamageReport({ id: selected.id, admin_note: adminNote });
+      setMsg("✅ Laporan ditandai selesai.");
+      setSelected(null);
+      await load();
+    } catch (e) {
+      setMsg(`❌ ${e.message || "Gagal update."}`);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
     <div>
-      <h2 style={{ marginTop: 0 }}>Follow-up Teknisi</h2>
+      <h2 style={{ marginTop: 0 }}>Follow-up Kerusakan (Admin)</h2>
 
       <div style={card()}>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-          <div style={{ fontWeight: 700 }}>Filter status</div>
-          <select value={filter} onChange={(e) => setFilter(e.target.value)} style={inp()}>
-            <option value="PENDING">PENDING</option>
-            <option value="APPROVED">APPROVED</option>
-            <option value="DONE">DONE</option>
-            <option value="REJECTED">REJECTED</option>
-          </select>
+          <div style={{ fontWeight: 900 }}>Butuh follow-up admin</div>
+
+          <button style={btn()} onClick={load} type="button" disabled={loading}>
+            {loading ? "Loading..." : "Refresh"}
+          </button>
+
+          <div style={{ marginLeft: "auto", color: "#64748b", fontSize: 13 }}>
+            Total: <b style={{ color: "#0f172a" }}>{rows.length}</b>
+          </div>
         </div>
+
+        {msg && (
+          <div style={{ marginTop: 10, color: msg.startsWith("✅") ? "#2563eb" : "#b00020", fontWeight: 800 }}>
+            {msg}
+          </div>
+        )}
 
         <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse", marginTop: 10 }}>
           <thead>
             <tr style={{ background: "#f3f4f6" }}>
-              <th align="left">Plat</th>
-              <th align="left">Judul</th>
-              <th align="left">Status</th>
-              <th align="left">Tanggal</th>
+              <th align="left">Vehicle</th>
+              <th align="left">Driver</th>
+              <th align="left">Status Terakhir</th>
+              <th align="left">Created</th>
               <th align="left">Aksi</th>
             </tr>
           </thead>
+
           <tbody>
-            {followups.map(f => (
-              <tr key={f.id} style={{ borderBottom: "1px solid #eee" }}>
-                <td><b>{f.vehiclePlate}</b></td>
-                <td>{f.title}</td>
-                <td>
-                  <span style={{
-                    padding: "4px 10px",
-                    borderRadius: 999,
-                    background: `${statusColor(f.status)}22`,
-                    color: statusColor(f.status),
-                    fontWeight: 700
-                  }}>
-                    {f.status}
-                  </span>
+            {rows.map((r) => {
+              const lr = lastResponse(r);
+              const st = lr?.status || "butuh_followup_admin";
+              return (
+                <tr key={r.id} style={{ borderBottom: "1px solid #eee" }}>
+                  <td><b>{vehicleLabel(r)}</b></td>
+                  <td>{driverLabel(r)}</td>
+                  <td>
+                    <span
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: 999,
+                        background: `${statusColor(st)}22`,
+                        color: statusColor(st),
+                        fontWeight: 800,
+                      }}
+                    >
+                      {st}
+                    </span>
+                  </td>
+                  <td>{fmt(r.created_at)}</td>
+                  <td>
+                    <button style={btn()} onClick={() => open(r)} type="button" disabled={loading}>
+                      Detail
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+
+            {!rows.length && (
+              <tr>
+                <td colSpan="5" style={{ color: "#666" }}>
+                  {loading ? "Memuat data..." : "Tidak ada data follow-up."}
                 </td>
-                <td>{f.date}</td>
-                <td><button style={btn()} onClick={() => open(f)}>Detail</button></td>
               </tr>
-            ))}
-            {!followups.length && <tr><td colSpan="5" style={{ color: "#666" }}>Tidak ada data.</td></tr>}
+            )}
           </tbody>
         </table>
       </div>
@@ -96,54 +181,42 @@ export default function Followups() {
       {selected && (
         <div style={{ ...card(), marginTop: 14 }}>
           <h3 style={{ marginTop: 0 }}>
-            {selected.vehiclePlate} — {selected.title}
+            {vehicleLabel(selected)} — {driverLabel(selected)}
           </h3>
 
-          <div style={{ color: "#666", marginBottom: 10 }}>
-            <b>Catatan teknisi:</b> {selected.techNote}
-          </div>
+          {(() => {
+            const lr = lastResponse(selected);
+            const st = lr?.status || "-";
+            return (
+              <div style={{ color: "#64748b", marginBottom: 10, lineHeight: 1.6 }}>
+                <div><b>ID:</b> {selected.id}</div>
+                <div><b>Created:</b> {fmt(selected.created_at)}</div>
+                <div><b>Teknisi terakhir:</b> {techLabel(lr)}</div>
+                <div>
+                  <b>Status teknisi terakhir:</b>{" "}
+                  <span style={{ color: statusColor(st), fontWeight: 900 }}>{st}</span>
+                </div>
+              </div>
+            );
+          })()}
 
           <label style={{ display: "block" }}>
-            Catatan admin
+            Catatan Admin (opsional)
             <textarea
               value={adminNote}
               onChange={(e) => setAdminNote(e.target.value)}
               style={{ ...inp(), width: "100%", height: 90, marginTop: 6 }}
+              disabled={loading}
             />
           </label>
 
-          {msg && <div style={{ marginTop: 10, color: "#b00020" }}>{msg}</div>}
-
           <div style={{ display: "flex", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
-            {selected.status === "PENDING" && (
-              <>
-                <button style={btnPrimary()} onClick={() => actStatus("APPROVED")}>Approve</button>
-                <button style={btnDanger()} onClick={() => actStatus("REJECTED")}>Reject</button>
-              </>
-            )}
-
-            {selected.status === "APPROVED" && (
-              <button style={btnPrimary()} onClick={() => actStatus("DONE")}>
-                Mark Done
-              </button>
-            )}
-
-            {selected.status === "DONE" && (
-              <button
-                style={btnPrimary()}
-                onClick={actGenerate}
-                disabled={hasRepairForFollowup(selected.id)}
-                title={hasRepairForFollowup(selected.id) ? "Repair sudah dibuat" : ""}
-              >
-                {hasRepairForFollowup(selected.id) ? "Repair Sudah Dibuat" : "Generate Repair"}
-              </button>
-            )}
-
-            <button style={btn()} onClick={() => setSelected(null)}>Tutup</button>
-          </div>
-
-          <div style={{ marginTop: 10, color: "#666", fontSize: 13 }}>
-            Alur: PENDING → APPROVED → DONE → Generate Repair (baru masuk Riwayat Perbaikan).
+            <button style={btnPrimary()} onClick={complete} type="button" disabled={loading}>
+              Tandai Selesai
+            </button>
+            <button style={btn()} onClick={() => setSelected(null)} type="button" disabled={loading}>
+              Tutup
+            </button>
           </div>
         </div>
       )}
@@ -151,8 +224,36 @@ export default function Followups() {
   );
 }
 
-const card = () => ({ background: "#fff", padding: 14, borderRadius: 14 });
-const inp = () => ({ padding: 10, borderRadius: 10, border: "1px solid #ddd" });
-const btn = () => ({ padding: "8px 10px", borderRadius: 10, border: "1px solid #ddd", background: "#fff", cursor: "pointer" });
-const btnPrimary = () => ({ padding: "8px 12px", borderRadius: 10, border: "none", background: "#111", color: "#fff", cursor: "pointer" });
-const btnDanger = () => ({ ...btnPrimary(), background: "#b00020" });
+const card = () => ({
+  background: "#fff",
+  padding: 14,
+  borderRadius: 14,
+  border: "1px solid #e5e7eb",
+  boxShadow: "0 8px 18px rgba(15,23,42,0.06)",
+});
+
+const inp = () => ({
+  padding: 10,
+  borderRadius: 10,
+  border: "1px solid #ddd",
+  outline: "none",
+});
+
+const btn = () => ({
+  padding: "8px 10px",
+  borderRadius: 10,
+  border: "1px solid #ddd",
+  background: "#fff",
+  cursor: "pointer",
+  fontWeight: 800,
+});
+
+const btnPrimary = () => ({
+  padding: "8px 12px",
+  borderRadius: 10,
+  border: "none",
+  background: "#111",
+  color: "#fff",
+  cursor: "pointer",
+  fontWeight: 900,
+});

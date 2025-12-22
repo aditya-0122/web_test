@@ -1,18 +1,16 @@
-import { useMemo, useState } from "react";
-import { loadDb } from "../../services/fakeDb";
+import { useEffect, useMemo, useState } from "react";
+import { listParts } from "../../services/inventoryService";
 import { finalizeRepair, listRepairs } from "../../services/repairsService";
 
 export default function Repairs() {
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [msg, setMsg] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  const db = useMemo(() => loadDb(), [msg]);
-  const parts = db.parts;
-  const technicians = db.users.filter((u) => u.role === "technician");
-
-  const repairs = useMemo(() => listRepairs({ search }), [search, msg]);
-  const selected = repairs.find((r) => r.id === selectedId);
+  const [repairs, setRepairs] = useState([]);
+  const [parts, setParts] = useState([]);
+  const [technicians, setTechnicians] = useState([]); // optional
 
   // form finalisasi
   const [technician, setTechnician] = useState("");
@@ -22,6 +20,37 @@ export default function Repairs() {
   const [partId, setPartId] = useState("");
   const [qty, setQty] = useState(1);
   const [partsUsed, setPartsUsed] = useState([]);
+
+  const loadAll = async () => {
+    setLoading(true);
+    setMsg("");
+    try {
+      const [rData, pData] = await Promise.all([
+        listRepairs({ search }),
+        listParts(""),
+      ]);
+
+      setRepairs(Array.isArray(rData) ? rData : []);
+      setParts(Array.isArray(pData) ? pData : []);
+      setTechnicians([]);
+    } catch (e) {
+      setMsg(`❌ ${e.message || "Gagal memuat data."}`);
+      setRepairs([]);
+      setParts([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
+
+  const selected = useMemo(
+    () => repairs.find((r) => r.id === selectedId),
+    [repairs, selectedId]
+  );
 
   const open = (r) => {
     setSelectedId(r.id);
@@ -43,10 +72,7 @@ export default function Repairs() {
 
     setPartsUsed((prev) => {
       const exist = prev.find((x) => x.partId === partId);
-      if (exist)
-        return prev.map((x) =>
-          x.partId === partId ? { ...x, qty: x.qty + q } : x
-        );
+      if (exist) return prev.map((x) => (x.partId === partId ? { ...x, qty: x.qty + q } : x));
       return [...prev, { partId, qty: q }];
     });
 
@@ -54,32 +80,33 @@ export default function Repairs() {
     setQty(1);
   };
 
-  const removePart = (id) =>
-    setPartsUsed((prev) => prev.filter((x) => x.partId !== id));
+  const removePart = (id) => setPartsUsed((prev) => prev.filter((x) => x.partId !== id));
 
   const resolvePart = (id) => parts.find((p) => p.id === id);
 
-  const onFinalize = () => {
+  const onFinalize = async () => {
+    if (!selected) return;
+    setLoading(true);
+    setMsg("");
     try {
-      finalizeRepair({ id: selected.id, technician, action, cost, partsUsed });
+      await finalizeRepair({ id: selected.id, technician, action, cost, partsUsed });
       setSelectedId("");
       setMsg("✅ Finalisasi berhasil.");
+      await loadAll();
     } catch (e) {
       setMsg(`❌ ${e.message || "Gagal."}`);
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
     <div style={{ paddingBottom: 40 }}>
-      <h2 style={{ marginTop: 0, color: THEME.textTitle }}>
-        Riwayat Perbaikan
-      </h2>
+      <h2 style={{ marginTop: 0, color: THEME.textTitle }}>Riwayat Perbaikan</h2>
 
       <div style={card()}>
         <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 15 }}>
-          <h3 style={{ margin: 0, flex: 1, color: THEME.textTitle }}>
-            Daftar Repair
-          </h3>
+          <h3 style={{ margin: 0, flex: 1, color: THEME.textTitle }}>Daftar Repair</h3>
 
           <input
             value={search}
@@ -87,9 +114,18 @@ export default function Repairs() {
             placeholder="Search plat/tindakan/teknisi..."
             style={{ ...inp(), width: 320 }}
           />
+
+          <button style={btn()} type="button" onClick={loadAll} disabled={loading}>
+            {loading ? "Loading..." : "Refresh"}
+          </button>
         </div>
 
-        {/* TABEL KOTAK-KOTAK */}
+        {msg && (
+          <div style={{ marginBottom: 10, color: msg.startsWith("❌") ? THEME.danger : THEME.primary, fontWeight: 700 }}>
+            {msg}
+          </div>
+        )}
+
         <table style={tableStyle()}>
           <thead>
             <tr>
@@ -106,24 +142,16 @@ export default function Repairs() {
             {repairs.map((r) => (
               <tr key={r.id}>
                 <td style={tdStyle()}>{r.date}</td>
+                <td style={tdStyle()}><b style={{ color: THEME.textStrong }}>{r.vehiclePlate}</b></td>
                 <td style={tdStyle()}>
-                  <b style={{ color: THEME.textStrong }}>{r.vehiclePlate}</b>
+                  <span style={statusPill(r.finalized)}>{r.finalized ? "FINAL" : "DRAFT"}</span>
                 </td>
                 <td style={tdStyle()}>
-                  <span style={statusPill(r.finalized)}>
-                    {r.finalized ? "FINAL" : "DRAFT"}
-                  </span>
+                  {r.action || <span style={{ color: THEME.textMuted }}>- belum diisi -</span>}
                 </td>
+                <td style={tdStyle()}>Rp {Number(r.cost || 0).toLocaleString("id-ID")}</td>
                 <td style={tdStyle()}>
-                  {r.action || (
-                    <span style={{ color: THEME.textMuted }}>- belum diisi -</span>
-                  )}
-                </td>
-                <td style={tdStyle()}>
-                  Rp {Number(r.cost || 0).toLocaleString("id-ID")}
-                </td>
-                <td style={tdStyle()}>
-                  <button style={btn()} onClick={() => open(r)}>
+                  <button style={btn()} onClick={() => open(r)} disabled={loading}>
                     {r.finalized ? "Lihat" : "Finalisasi"}
                   </button>
                 </td>
@@ -144,28 +172,27 @@ export default function Repairs() {
       {selected && (
         <div style={{ ...card(), marginTop: 20 }}>
           <h3 style={{ marginTop: 0, color: THEME.textTitle }}>
-            {selected.vehiclePlate} —{" "}
-            {selected.finalized ? "Detail Repair" : "Finalisasi Repair"}
+            {selected.vehiclePlate} — {selected.finalized ? "Detail Repair" : "Finalisasi Repair"}
           </h3>
 
-          {msg && (
-            <div style={{ marginBottom: 10, color: msg.startsWith("❌") ? THEME.danger : THEME.primary, fontWeight: 700 }}>
-              {msg}
-            </div>
-          )}
-
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <select
-              value={technician}
-              onChange={(e) => setTechnician(e.target.value)}
-              style={inp()}
-              disabled={selected.finalized}
-            >
-              <option value="">Pilih teknisi (opsional)</option>
-              {technicians.map((t) => (
-                <option key={t.id} value={t.username}>{t.username}</option>
-              ))}
-            </select>
+            {/* Kalau technicians kosong, input text aja tetap bisa */}
+            {technicians.length ? (
+              <select value={technician} onChange={(e) => setTechnician(e.target.value)} style={inp()} disabled={selected.finalized || loading}>
+                <option value="">Pilih teknisi (opsional)</option>
+                {technicians.map((t) => (
+                  <option key={t.id} value={t.username}>{t.username}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                value={technician}
+                onChange={(e) => setTechnician(e.target.value)}
+                placeholder="Teknisi (opsional)"
+                style={inp()}
+                disabled={selected.finalized || loading}
+              />
+            )}
 
             <input
               value={cost}
@@ -173,7 +200,7 @@ export default function Repairs() {
               type="number"
               placeholder="Biaya (akan masuk Finance)"
               style={inp()}
-              disabled={selected.finalized}
+              disabled={selected.finalized || loading}
             />
 
             <input
@@ -181,7 +208,7 @@ export default function Repairs() {
               onChange={(e) => setAction(e.target.value)}
               placeholder="Tindakan / perbaikan"
               style={{ ...inp(), gridColumn: "1 / -1" }}
-              disabled={selected.finalized}
+              disabled={selected.finalized || loading}
             />
           </div>
 
@@ -192,14 +219,16 @@ export default function Repairs() {
 
             {!selected.finalized && (
               <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 90px", gap: 8, marginBottom: 10 }}>
-                <select value={partId} onChange={(e) => setPartId(e.target.value)} style={inp()}>
+                <select value={partId} onChange={(e) => setPartId(e.target.value)} style={inp()} disabled={loading}>
                   <option value="">Pilih sparepart</option>
                   {parts.map((p) => (
-                    <option key={p.id} value={p.id}>{p.sku} — {p.name} (stok:{p.stock})</option>
+                    <option key={p.id} value={p.id}>
+                      {p.sku} — {p.name} (stok:{p.stock})
+                    </option>
                   ))}
                 </select>
-                <input type="number" value={qty} onChange={(e) => setQty(e.target.value)} style={inp()} />
-                <button type="button" onClick={addPart} style={btnPrimary()}>Tambah</button>
+                <input type="number" value={qty} onChange={(e) => setQty(e.target.value)} style={inp()} disabled={loading} />
+                <button type="button" onClick={addPart} style={btnPrimary()} disabled={loading}>Tambah</button>
               </div>
             )}
 
@@ -212,7 +241,9 @@ export default function Repairs() {
                       {p?.name || "-"} — qty: <b style={{ color: THEME.textStrong }}>{x.qty}</b>
                     </div>
                     {!selected.finalized && (
-                      <button type="button" onClick={() => removePart(x.partId)} style={btnDanger()}>hapus</button>
+                      <button type="button" onClick={() => removePart(x.partId)} style={btnDanger()} disabled={loading}>
+                        hapus
+                      </button>
                     )}
                   </div>
                 );
@@ -223,9 +254,11 @@ export default function Repairs() {
 
           <div style={{ display: "flex", gap: 10, marginTop: 15 }}>
             {!selected.finalized && (
-              <button style={btnPrimary()} onClick={onFinalize}>Finalisasi</button>
+              <button style={btnPrimary()} onClick={onFinalize} disabled={loading}>
+                {loading ? "Memproses..." : "Finalisasi"}
+              </button>
             )}
-            <button style={btn()} onClick={() => setSelectedId("")}>Tutup</button>
+            <button style={btn()} onClick={() => setSelectedId("")} disabled={loading}>Tutup</button>
           </div>
         </div>
       )}
@@ -233,7 +266,6 @@ export default function Repairs() {
   );
 }
 
-// ===== THEME & STYLES =====
 const THEME = {
   primary: "#0ea5e9",
   softBg: "#f0f9ff",
@@ -290,7 +322,7 @@ const btnDanger = () => ({
   color: THEME.danger,
   fontWeight: "700",
   cursor: "pointer",
-  fontSize: "12px"
+  fontSize: "12px",
 });
 
 const tableStyle = () => ({
@@ -305,14 +337,14 @@ const thStyle = () => ({
   border: `1px solid ${THEME.borderSoft}`,
   textAlign: "left",
   color: THEME.textTitle,
-  fontSize: "14px"
+  fontSize: "14px",
 });
 
 const tdStyle = () => ({
   padding: "12px",
   border: `1px solid ${THEME.borderSoft}`,
   fontSize: "14px",
-  color: THEME.textBody
+  color: THEME.textBody,
 });
 
 const partsBox = () => ({
@@ -320,7 +352,7 @@ const partsBox = () => ({
   padding: 15,
   borderRadius: 12,
   background: "#f8fafc",
-  border: `1px solid ${THEME.borderSoft}`
+  border: `1px solid ${THEME.borderSoft}`,
 });
 
 const partItem = () => ({
@@ -330,7 +362,7 @@ const partItem = () => ({
   padding: "8px 12px",
   background: "#fff",
   border: `1px solid ${THEME.borderSoft}`,
-  borderRadius: "8px"
+  borderRadius: "8px",
 });
 
 const statusPill = (finalized) => ({

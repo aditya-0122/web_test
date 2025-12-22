@@ -1,120 +1,74 @@
-import { loadDb, saveDb, uid } from "./fakeDb";
-import { stockMove } from "./inventoryService";
-import { createTransaction } from "./financeService";
+import { api } from "./api";
 
-/**
- * LIST REPAIRS
- * hanya tampilkan data, tidak ada side-effect
- */
-export function listRepairs({ search = "" } = {}) {
-  const db = loadDb();
-  const q = String(search || "").trim().toLowerCase();
-
-  return db.repairs.filter(r =>
-    !q ||
-    (r.vehiclePlate || "").toLowerCase().includes(q) ||
-    (r.technician || "").toLowerCase().includes(q) ||
-    (r.action || "").toLowerCase().includes(q)
-  );
+function unwrapList(resData) {
+  if (Array.isArray(resData)) return resData;
+  if (Array.isArray(resData?.data)) return resData.data;
+  if (Array.isArray(resData?.data?.data)) return resData.data.data;
+  return [];
+}
+function unwrapItem(resData) {
+  return resData?.data ?? resData;
 }
 
 /**
- * ❌ CREATE MANUAL REPAIR DIHAPUS LOGIKANYA
- * Admin TIDAK BOLEH create repair langsung
- * Repair HARUS dari follow-up
+ * Expected shape match Repairs.jsx:
+ * {
+ *   id,
+ *   vehiclePlate,
+ *   technician,
+ *   action,
+ *   cost,
+ *   date,
+ *   partsUsed: [{ partId, qty }],
+ *   finalized
+ * }
  */
-export function createRepair() {
-  throw new Error("Repair harus dibuat dari Follow-up yang sudah DONE.");
+
+// GET /admin/repairs?search=
+export async function listRepairs({ search = "" } = {}) {
+  const params = {};
+  if (search && String(search).trim()) params.search = String(search).trim();
+
+  const { data } = await api.get("/admin/repairs", { params });
+  return unwrapList(data);
 }
 
 /**
- * ✅ GENERATE DRAFT REPAIR DARI FOLLOW-UP
- * belum ada stok keluar, belum ada expense
+ * Repair HARUS dari follow-up (sesuai fakeDb logic).
+ * POST /admin/repairs/from-followup
+ * payload: { followup_id }
  */
-export function generateRepairFromFollowup(followupId) {
-  const db = loadDb();
+export async function generateRepairFromFollowup(followupId) {
+  if (!followupId) throw new Error("Follow-up ID kosong.");
 
-  const f = db.followups.find(x => x.id === followupId);
-  if (!f) throw new Error("Follow-up tidak ditemukan.");
-  if (f.status !== "DONE") {
-    throw new Error("Repair hanya bisa dibuat dari follow-up berstatus DONE.");
-  }
+  const payload = { followup_id: followupId };
+  const { data } = await api.post("/admin/repairs/from-followup", payload);
+  return unwrapItem(data);
+}
 
-  const exists = db.repairs.some(r => r.followupId === followupId);
-  if (exists) throw new Error("Repair untuk follow-up ini sudah dibuat.");
+/**
+ * Finalisasi: stok OUT + transaksi expense harus terjadi di backend.
+ * POST /admin/repairs/{id}/finalize
+ * payload:
+ * { technician, action, cost, partsUsed: [{ partId, qty }] }
+ */
+export async function finalizeRepair({ id, technician, action, cost, partsUsed }) {
+  if (!id) throw new Error("Repair ID kosong.");
+  if (!action || !String(action).trim()) throw new Error("Tindakan wajib diisi.");
 
-  const repair = {
-    id: uid("r"),
-    followupId: f.id,
-    vehiclePlate: f.vehiclePlate,
-    technician: "",
-    action: "",
-    cost: 0,
-    date: new Date().toISOString().slice(0, 10),
-    partsUsed: [],
-    finalized: false,
+  const used = Array.isArray(partsUsed)
+    ? partsUsed
+        .filter((x) => x?.partId && Number(x?.qty) > 0)
+        .map((x) => ({ part_id: x.partId, qty: Number(x.qty) }))
+    : [];
+
+  const payload = {
+    technician: technician || null,
+    action: String(action).trim(),
+    cost: Number(cost ?? 0),
+    parts_used: used, 
   };
 
-  db.repairs.unshift(repair);
-  saveDb(db);
-  return repair;
-}
-
-/**
- * ✅ FINALISASI REPAIR
- * SATU-SATUNYA TEMPAT:
- * - stok OUT
- * - transaksi expense
- */
-export function finalizeRepair({ id, technician, action, cost, partsUsed }) {
-  const db = loadDb();
-  const r = db.repairs.find(x => x.id === id);
-
-  if (!r) throw new Error("Repair tidak ditemukan.");
-  if (r.finalized) throw new Error("Repair sudah final.");
-  if (!r.followupId) throw new Error("Repair tidak valid (bukan dari follow-up).");
-
-  if (!action || !action.trim()) {
-    throw new Error("Tindakan wajib diisi.");
-  }
-
-  const numCost = Number(cost || 0);
-
-  const used = (partsUsed || [])
-    .filter(x => x.partId && Number(x.qty) > 0)
-    .map(x => ({ partId: x.partId, qty: Number(x.qty) }));
-
-  // update repair
-  r.technician = (technician || "").trim();
-  r.action = action.trim();
-  r.cost = numCost;
-  r.partsUsed = used;
-  r.finalized = true;
-
-  saveDb(db);
-
-  // 🔥 STOK KELUAR (HANYA DI SINI)
-  used.forEach(u => {
-    stockMove({
-      partId: u.partId,
-      type: "OUT",
-      qty: u.qty,
-      note: `Dipakai oleh ${r.technician || "teknisi"} untuk repair ${r.vehiclePlate}`,
-      ref: r.id,
-      date: r.date,
-    });
-  });
-
-  // 🔥 EXPENSE (HANYA DI SINI)
-  if (numCost > 0) {
-    createTransaction({
-      type: "expense",
-      category: "Repair",
-      amount: numCost,
-      date: r.date,
-      note: `Repair ${r.vehiclePlate}: ${r.action}`,
-    });
-  }
-
-  return r;
+  const { data } = await api.post(`/admin/repairs/${id}/finalize`, payload);
+  return unwrapItem(data);
 }

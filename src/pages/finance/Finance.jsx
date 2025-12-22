@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   createTransaction,
   deleteTransaction,
@@ -21,10 +21,26 @@ export default function Finance() {
   const [msg, setMsg] = useState("");
   const [editingId, setEditingId] = useState(null);
 
-  const tx = useMemo(
-    () => listTransactions({ month, type: typeFilter, source: sourceFilter }),
-    [month, typeFilter, sourceFilter, msg]
-  );
+  const [tx, setTx] = useState([]); // ✅ HARUS array
+  const [loading, setLoading] = useState(false);
+
+  const loadTx = async () => {
+    setLoading(true);
+    try {
+      const rows = await listTransactions({ month, type: typeFilter, source: sourceFilter });
+      setTx(Array.isArray(rows) ? rows : []);
+    } catch (e) {
+      setMsg(`❌ ${e.message || "Gagal load transaksi."}`);
+      setTx([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadTx();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [month, typeFilter, sourceFilter]);
 
   const income = sumByType(tx, "income");
   const expense = sumByType(tx, "expense");
@@ -37,15 +53,15 @@ export default function Finance() {
     setEditingId(null);
   };
 
-  const onSubmit = (e) => {
+  const onSubmit = async (e) => {
     e.preventDefault();
     setMsg("");
     try {
       if (editingId) {
-        updateTransaction(editingId, { category, amount, date, note });
+        await updateTransaction(editingId, { category, amount, date, note });
         setMsg("✅ Income berhasil diupdate.");
       } else {
-        createTransaction({
+        await createTransaction({
           type: "income",
           category,
           amount,
@@ -56,6 +72,7 @@ export default function Finance() {
         setMsg("✅ Income berhasil ditambahkan.");
       }
       resetForm();
+      await loadTx();
     } catch (err) {
       setMsg(`❌ ${err.message}`);
     }
@@ -64,17 +81,24 @@ export default function Finance() {
   const onEdit = (t) => {
     if (t.type !== "income") return;
     setEditingId(t.id);
-    setCategory(t.category);
-    setAmount(t.amount);
-    setDate(t.date);
+    setCategory(t.category || "");
+    setAmount(Number(t.amount || 0));
+    setDate(String(t.date).slice(0, 10));
     setNote(t.note || "");
   };
 
-  const onDelete = (t) => {
+  const onDelete = async (t) => {
     if (t.type !== "income") return;
     if (!confirm("Hapus income ini?")) return;
-    deleteTransaction(t.id);
-    setMsg("✅ Income dihapus.");
+
+    setMsg("");
+    try {
+      await deleteTransaction(t.id);
+      setMsg("✅ Income dihapus.");
+      await loadTx();
+    } catch (e) {
+      setMsg(`❌ ${e.message || "Gagal hapus."}`);
+    }
   };
 
   return (
@@ -132,6 +156,8 @@ export default function Finance() {
             </select>
           </div>
 
+          {loading && <div style={{ marginTop: 10 }}>Loading...</div>}
+
           <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 10, marginTop: 10 }}>
             <Mini title="Income" value={income} />
             <Mini title="Expense" value={expense} />
@@ -152,10 +178,10 @@ export default function Finance() {
             <tbody>
               {tx.map((t) => (
                 <tr key={t.id}>
-                  <td>{t.date}</td>
+                  <td>{String(t.date).slice(0, 10)}</td>
                   <td>{t.type}{t.type === "expense" && " (AUTO)"}</td>
                   <td>{t.category}</td>
-                  <td>{t.amount.toLocaleString("id-ID")}</td>
+                  <td>{Number(t.amount || 0).toLocaleString("id-ID")}</td>
                   <td>{t.note}</td>
                   <td>
                     {t.type === "income" && (
@@ -167,7 +193,7 @@ export default function Finance() {
                   </td>
                 </tr>
               ))}
-              {!tx.length && <tr><td colSpan="6">Tidak ada data.</td></tr>}
+              {!tx.length && !loading && <tr><td colSpan="6">Tidak ada data.</td></tr>}
             </tbody>
           </table>
         </div>
