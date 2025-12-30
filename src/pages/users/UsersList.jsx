@@ -1,22 +1,19 @@
 import { useEffect, useState } from "react";
 import { createUser, deleteUser, listUsers, toggleUserActive } from "../../services/usersService";
+import { socket } from "../../lib/socket";
 
 export default function UsersList() {
-  // ===== FILTER (LIST) =====
   const [role, setRole] = useState("driver");
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounce(search, 250);
 
-  // ===== CREATE FORM =====
   const [newRole, setNewRole] = useState("driver");
   const [username, setUsername] = useState("");
-  const [loginKey, setLoginKey] = useState(""); 
+  const [loginKey, setLoginKey] = useState("");
 
-  // ===== UI STATE =====
   const [msg, setMsg] = useState("");
   const [loading, setLoading] = useState(false);
 
-  // ===== DATA =====
   const [users, setUsers] = useState([]);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -38,18 +35,37 @@ export default function UsersList() {
 
   useEffect(() => {
     let alive = true;
-
     (async () => {
       if (!alive) return;
       await load();
     })();
-
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role, debouncedSearch, refreshKey]);
 
-  // ===== CREATE USER =====
+  // 🔴 REALTIME LISTENER
+  useEffect(() => {
+    socket.emit("join", "admin");
+
+    const onRealtime = () => refresh();
+
+    socket.on("user.created", onRealtime);
+    socket.on("user.updated", onRealtime);
+    socket.on("user.deleted", onRealtime);
+
+    // fallback event umum
+    socket.on("dashboard.refresh", onRealtime);
+
+    return () => {
+      socket.off("user.created", onRealtime);
+      socket.off("user.updated", onRealtime);
+      socket.off("user.deleted", onRealtime);
+      socket.off("dashboard.refresh", onRealtime);
+    };
+  }, []);
+
   const onAdd = async (e) => {
     e.preventDefault();
     setMsg("");
@@ -62,7 +78,6 @@ export default function UsersList() {
 
     setLoading(true);
     try {
-      // usersService akan mapping login_key -> password untuk backend
       await createUser({ role: newRole, username: cleanUsername, login_key: cleanKey });
       setUsername("");
       setLoginKey("");
@@ -75,12 +90,11 @@ export default function UsersList() {
     }
   };
 
-  // ===== TOGGLE ACTIVE =====
   const onToggle = async (u) => {
     setMsg("");
     setLoading(true);
     try {
-      await toggleUserActive(u.id, !u.is_active); // backend: PUT /admin/users/{id} {is_active: bool}
+      await toggleUserActive(u.id, !u.is_active);
       setMsg("✅ Status diperbarui.");
       refresh();
     } catch (err) {
@@ -90,7 +104,6 @@ export default function UsersList() {
     }
   };
 
-  // ===== DELETE =====
   const onDelete = async (u) => {
     if (!confirm(`Hapus akun "${u.username}"?`)) return;
     setMsg("");
@@ -111,21 +124,14 @@ export default function UsersList() {
       <h2 style={{ marginTop: 0, color: "#1e3a8a" }}>Driver & Teknisi</h2>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1.3fr", gap: 16 }}>
-        {/* LEFT: CREATE USER */}
+        {/* LEFT */}
         <div style={card()}>
           <h3 style={{ marginTop: 0, color: "#1e3a8a" }}>Buat Akun</h3>
 
           <form onSubmit={onAdd} style={{ display: "grid", gap: 10 }}>
-            <select
-              value={newRole}
-              onChange={(e) => setNewRole(e.target.value)}
-              style={inp()}
-              disabled={loading}
-            >
+            <select value={newRole} onChange={(e) => setNewRole(e.target.value)} style={inp()} disabled={loading}>
               <option value="driver">Driver</option>
               <option value="teknisi">Teknisi</option>
-              {/* backend juga support admin, tapi UI kamu fokus driver/teknisi */}
-              {/* <option value="admin">Admin</option> */}
             </select>
 
             <input
@@ -152,36 +158,21 @@ export default function UsersList() {
             </button>
 
             {msg && (
-              <div
-                style={{
-                  color: msg.startsWith("❌") ? "#b00020" : "#1d4ed8",
-                  fontWeight: 700,
-                }}
-              >
+              <div style={{ color: msg.startsWith("❌") ? "#b00020" : "#1d4ed8", fontWeight: 700 }}>
                 {msg}
               </div>
             )}
           </form>
-
-          <p style={{ marginTop: 10, color: "#334155", fontSize: 13 }}>
-            Username harus unik, Kalau kembar database nolak.
-          </p>
         </div>
 
-        {/* RIGHT: LIST USERS */}
+        {/* RIGHT */}
         <div style={card()}>
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
             <h3 style={{ margin: 0, flex: 1, color: "#1e3a8a" }}>Daftar Akun</h3>
 
-            <select
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              style={inp()}
-              disabled={loading}
-            >
+            <select value={role} onChange={(e) => setRole(e.target.value)} style={inp()} disabled={loading}>
               <option value="driver">Driver</option>
               <option value="teknisi">Teknisi</option>
-              {/* <option value="admin">Admin</option> */}
             </select>
 
             <button style={btn()} onClick={load} type="button" disabled={loading}>
@@ -197,17 +188,6 @@ export default function UsersList() {
             disabled={loading}
           />
 
-          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
-            <div style={{ color: "#64748b", fontSize: 13 }}>
-              Total: <b style={{ color: "#0f172a" }}>{users.length}</b>
-            </div>
-            {loading && (
-              <div style={{ color: "#334155", fontWeight: 700 }}>
-                Loading...
-              </div>
-            )}
-          </div>
-
           <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ background: "#eff6ff", color: "#1e3a8a" }}>
@@ -220,7 +200,7 @@ export default function UsersList() {
               {users.map((u) => (
                 <tr key={u.id} style={{ borderBottom: "1px solid #e0e7ff" }}>
                   <td>
-                    <b style={{ color: "#0f172a" }}>{u.username}</b>
+                    <b>{u.username}</b>
                     <div style={{ fontSize: 12, color: "#64748b" }}>role: {u.role}</div>
                   </td>
                   <td>
@@ -228,7 +208,7 @@ export default function UsersList() {
                       {u.is_active ? "Aktif" : "Nonaktif"}
                     </span>
                   </td>
-                  <td style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <td style={{ display: "flex", gap: 8 }}>
                     <button style={btn()} onClick={() => onToggle(u)} disabled={loading}>
                       {u.is_active ? "Nonaktifkan" : "Aktifkan"}
                     </button>
@@ -241,9 +221,7 @@ export default function UsersList() {
 
               {!users.length && !loading && (
                 <tr>
-                  <td colSpan="3" style={{ color: "#334155" }}>
-                    Belum ada data.
-                  </td>
+                  <td colSpan="3">Belum ada data.</td>
                 </tr>
               )}
             </tbody>
@@ -254,9 +232,6 @@ export default function UsersList() {
   );
 }
 
-/* =========================
-   HOOK: DEBOUNCE
-========================= */
 function useDebounce(value, delay = 250) {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
@@ -266,9 +241,6 @@ function useDebounce(value, delay = 250) {
   return debounced;
 }
 
-/* =========================
-   UI STYLES
-========================= */
 const card = () => ({
   background: "#ffffff",
   padding: 16,

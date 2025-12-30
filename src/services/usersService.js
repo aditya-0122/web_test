@@ -30,6 +30,22 @@ export async function listUsers({ role = "", search = "" } = {}) {
 }
 
 /**
+ * ✅ Tambahan: list teknisi untuk dropdown Repair Finalize
+ * Return: [{id, username, role, ...}]
+ */
+export async function listTechnicians(search = "") {
+  const rows = await listUsers({ role: "teknisi", search });
+  // pastikan ada id & username
+  return rows
+    .filter((u) => u?.id != null)
+    .map((u) => ({
+      ...u,
+      id: Number(u.id),
+      username: u.username ?? "",
+    }));
+}
+
+/**
  * ADMIN: create user
  * POST /api/admin/users
  * backend minta: username, password, role

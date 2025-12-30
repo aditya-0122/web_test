@@ -98,11 +98,9 @@ export async function listPartUsages({ status = "", limit = 50 } = {}) {
  * - backend buat StockMovement OUT + kurangi parts.stock
  */
 export async function approvePartUsage(id, payload = {}) {
-  // payload opsional: note admin, ref, date, dll kalau kamu pakai
+  // ✅ backend kamu validasi: admin_note
   const body = {
-    note: payload.note ?? null,
-    ref: payload.ref ?? null,
-    date: payload.date ?? null,
+    admin_note: payload.admin_note ?? payload.note ?? null,
   };
 
   const { data } = await api.post(`/admin/part-usages/${id}/approve`, body);

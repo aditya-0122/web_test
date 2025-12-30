@@ -1,74 +1,56 @@
 import { api } from "./api";
 
+// unwrap helpers
 function unwrapList(resData) {
   if (Array.isArray(resData)) return resData;
   if (Array.isArray(resData?.data)) return resData.data;
   if (Array.isArray(resData?.data?.data)) return resData.data.data;
   return [];
 }
+
 function unwrapItem(resData) {
   return resData?.data ?? resData;
 }
 
+export async function listRepairs({ search = "" } = {}) {
+  const qs = search ? `?search=${encodeURIComponent(search)}` : "";
+  const res = await api.get(`/admin/repairs${qs}`);
+  return unwrapList(res.data);
+}
+
+export async function getRepair(id) {
+  if (!id) throw new Error("ID repair kosong.");
+  const res = await api.get(`/admin/repairs/${id}`);
+  return unwrapItem(res.data);
+}
+
 /**
- * Expected shape match Repairs.jsx:
+ * FINALIZE repair
+ * POST /api/admin/repairs/{id}/finalize
+ * Payload backend:
  * {
- *   id,
- *   vehiclePlate,
- *   technician,
- *   action,
- *   cost,
- *   date,
- *   partsUsed: [{ partId, qty }],
- *   finalized
+ *   technician_id: number,
+ *   action: string,
+ *   cost: number|null,
+ *   parts_used: [{ part_id:number, qty:number }]
  * }
  */
-
-// GET /admin/repairs?search=
-export async function listRepairs({ search = "" } = {}) {
-  const params = {};
-  if (search && String(search).trim()) params.search = String(search).trim();
-
-  const { data } = await api.get("/admin/repairs", { params });
-  return unwrapList(data);
-}
-
-/**
- * Repair HARUS dari follow-up (sesuai fakeDb logic).
- * POST /admin/repairs/from-followup
- * payload: { followup_id }
- */
-export async function generateRepairFromFollowup(followupId) {
-  if (!followupId) throw new Error("Follow-up ID kosong.");
-
-  const payload = { followup_id: followupId };
-  const { data } = await api.post("/admin/repairs/from-followup", payload);
-  return unwrapItem(data);
-}
-
-/**
- * Finalisasi: stok OUT + transaksi expense harus terjadi di backend.
- * POST /admin/repairs/{id}/finalize
- * payload:
- * { technician, action, cost, partsUsed: [{ partId, qty }] }
- */
-export async function finalizeRepair({ id, technician, action, cost, partsUsed }) {
-  if (!id) throw new Error("Repair ID kosong.");
+export async function finalizeRepair({ id, technicianId, action, cost = 0, partsUsed = [] } = {}) {
+  if (!id) throw new Error("ID repair kosong.");
+  if (!technicianId) throw new Error("Teknisi wajib dipilih.");
   if (!action || !String(action).trim()) throw new Error("Tindakan wajib diisi.");
 
-  const used = Array.isArray(partsUsed)
-    ? partsUsed
-        .filter((x) => x?.partId && Number(x?.qty) > 0)
-        .map((x) => ({ part_id: x.partId, qty: Number(x.qty) }))
-    : [];
-
   const payload = {
-    technician: technician || null,
-    action: String(action).trim(),
-    cost: Number(cost ?? 0),
-    parts_used: used, 
+    technician_id: Number(technicianId),           //  backend: technician_id
+    action: String(action).trim(),                 //  backend: action
+    cost: Number(cost || 0),                       //  backend: cost
+    parts_used: (Array.isArray(partsUsed) ? partsUsed : []).map((x) => ({
+      part_id: Number(x.partId),                   //  backend: part_id
+      qty: Number(x.qty),                          //  backend: qty
+    })),
   };
 
-  const { data } = await api.post(`/admin/repairs/${id}/finalize`, payload);
-  return unwrapItem(data);
+  const res = await api.post(`/admin/repairs/${id}/finalize`, payload);
+  return res.data;
 }
+

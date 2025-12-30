@@ -1,21 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
 import { listParts } from "../../services/inventoryService";
 import { finalizeRepair, listRepairs } from "../../services/repairsService";
+import { listTechnicians } from "../../services/usersService";
+import { socket } from "../../lib/socket";
 
 export default function Repairs() {
   const [search, setSearch] = useState("");
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedId, setSelectedId] = useState(null);
   const [msg, setMsg] = useState("");
   const [loading, setLoading] = useState(false);
 
   const [repairs, setRepairs] = useState([]);
   const [parts, setParts] = useState([]);
-  const [technicians, setTechnicians] = useState([]); // optional
+  const [technicians, setTechnicians] = useState([]);
 
   // form finalisasi
-  const [technician, setTechnician] = useState("");
+  const [technicianId, setTechnicianId] = useState("");
   const [action, setAction] = useState("");
-  const [cost, setCost] = useState(0);
+  const [cost, setCost] = useState("");
 
   const [partId, setPartId] = useState("");
   const [qty, setQty] = useState(1);
@@ -25,18 +27,20 @@ export default function Repairs() {
     setLoading(true);
     setMsg("");
     try {
-      const [rData, pData] = await Promise.all([
+      const [rData, pData, tData] = await Promise.all([
         listRepairs({ search }),
-        listParts(""),
+        listParts(""), // sesuai punyamu
+        listTechnicians(),
       ]);
 
       setRepairs(Array.isArray(rData) ? rData : []);
       setParts(Array.isArray(pData) ? pData : []);
-      setTechnicians([]);
+      setTechnicians(Array.isArray(tData) ? tData : []);
     } catch (e) {
-      setMsg(`❌ ${e.message || "Gagal memuat data."}`);
+      setMsg(`❌ ${e?.message || "Gagal memuat data."}`);
       setRepairs([]);
       setParts([]);
+      setTechnicians([]);
     } finally {
       setLoading(false);
     }
@@ -47,54 +51,90 @@ export default function Repairs() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
-  const selected = useMemo(
-    () => repairs.find((r) => r.id === selectedId),
-    [repairs, selectedId]
-  );
+  // ==========================
+  // 🔴 REALTIME REPAIR SYNC
+  // ==========================
+  useEffect(() => {
+    socket.connect();
+    socket.emit("join", "admin");
+
+    const refresh = () => loadAll();
+
+    socket.on("repair.created", refresh);
+    socket.on("repair.finalized", refresh);
+    socket.on("damage_report.followup_approved", refresh);
+
+    return () => {
+      socket.off("repair.created", refresh);
+      socket.off("repair.finalized", refresh);
+      socket.off("damage_report.followup_approved", refresh);
+      socket.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const selected = useMemo(() => {
+    if (!selectedId) return null;
+    return repairs.find((r) => Number(r.id) === Number(selectedId)) || null;
+  }, [repairs, selectedId]);
 
   const open = (r) => {
-    setSelectedId(r.id);
+    setSelectedId(Number(r.id));
     setMsg("");
 
-    setTechnician(r.technician || "");
+    // isi form:
+    setTechnicianId(r.technician_id ? String(r.technician_id) : "");
     setAction(r.action || "");
-    setCost(r.cost || 0);
+    setCost(r.cost != null ? String(r.cost) : "");
 
-    setPartsUsed(r.partsUsed || []);
+    setPartsUsed(Array.isArray(r.partsUsed) ? r.partsUsed : []);
     setPartId("");
     setQty(1);
   };
 
+  const resolvePart = (id) => parts.find((p) => Number(p.id) === Number(id));
+
   const addPart = () => {
     if (!partId) return;
+    const pid = Number(partId);
     const q = Number(qty);
-    if (!q || q <= 0) return;
+    if (!pid || !q || q <= 0) return;
 
     setPartsUsed((prev) => {
-      const exist = prev.find((x) => x.partId === partId);
-      if (exist) return prev.map((x) => (x.partId === partId ? { ...x, qty: x.qty + q } : x));
-      return [...prev, { partId, qty: q }];
+      const exist = prev.find((x) => Number(x.partId) === pid);
+      if (exist) {
+        return prev.map((x) =>
+          Number(x.partId) === pid ? { ...x, qty: Number(x.qty) + q } : x
+        );
+      }
+      return [...prev, { partId: pid, qty: q }];
     });
 
     setPartId("");
     setQty(1);
   };
 
-  const removePart = (id) => setPartsUsed((prev) => prev.filter((x) => x.partId !== id));
-
-  const resolvePart = (id) => parts.find((p) => p.id === id);
+  const removePart = (pid) =>
+    setPartsUsed((prev) => prev.filter((x) => Number(x.partId) !== Number(pid)));
 
   const onFinalize = async () => {
     if (!selected) return;
     setLoading(true);
     setMsg("");
     try {
-      await finalizeRepair({ id: selected.id, technician, action, cost, partsUsed });
-      setSelectedId("");
+      await finalizeRepair({
+        id: selected.id,
+        technicianId, // ✅ ID angka (string di state tapi akan di-Number di service)
+        action,
+        cost,
+        partsUsed,
+      });
+
+      setSelectedId(null);
       setMsg("✅ Finalisasi berhasil.");
       await loadAll();
     } catch (e) {
-      setMsg(`❌ ${e.message || "Gagal."}`);
+      setMsg(`❌ ${e?.message || "Gagal."}`);
     } finally {
       setLoading(false);
     }
@@ -142,7 +182,9 @@ export default function Repairs() {
             {repairs.map((r) => (
               <tr key={r.id}>
                 <td style={tdStyle()}>{r.date}</td>
-                <td style={tdStyle()}><b style={{ color: THEME.textStrong }}>{r.vehiclePlate}</b></td>
+                <td style={tdStyle()}>
+                  <b style={{ color: THEME.textStrong }}>{r.vehiclePlate}</b>
+                </td>
                 <td style={tdStyle()}>
                   <span style={statusPill(r.finalized)}>{r.finalized ? "FINAL" : "DRAFT"}</span>
                 </td>
@@ -176,23 +218,20 @@ export default function Repairs() {
           </h3>
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            {/* Kalau technicians kosong, input text aja tetap bisa */}
-            {technicians.length ? (
-              <select value={technician} onChange={(e) => setTechnician(e.target.value)} style={inp()} disabled={selected.finalized || loading}>
-                <option value="">Pilih teknisi (opsional)</option>
-                {technicians.map((t) => (
-                  <option key={t.id} value={t.username}>{t.username}</option>
-                ))}
-              </select>
-            ) : (
-              <input
-                value={technician}
-                onChange={(e) => setTechnician(e.target.value)}
-                placeholder="Teknisi (opsional)"
-                style={inp()}
-                disabled={selected.finalized || loading}
-              />
-            )}
+            {/* ✅ Pilih Teknisi pakai ID */}
+            <select
+              value={technicianId}
+              onChange={(e) => setTechnicianId(e.target.value)}
+              style={inp()}
+              disabled={selected.finalized || loading}
+            >
+              <option value="">Pilih teknisi</option>
+              {technicians.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.username} (id:{t.id})
+                </option>
+              ))}
+            </select>
 
             <input
               value={cost}
@@ -228,7 +267,9 @@ export default function Repairs() {
                   ))}
                 </select>
                 <input type="number" value={qty} onChange={(e) => setQty(e.target.value)} style={inp()} disabled={loading} />
-                <button type="button" onClick={addPart} style={btnPrimary()} disabled={loading}>Tambah</button>
+                <button type="button" onClick={addPart} style={btnPrimary()} disabled={loading}>
+                  Tambah
+                </button>
               </div>
             )}
 
@@ -258,7 +299,9 @@ export default function Repairs() {
                 {loading ? "Memproses..." : "Finalisasi"}
               </button>
             )}
-            <button style={btn()} onClick={() => setSelectedId("")} disabled={loading}>Tutup</button>
+            <button style={btn()} onClick={() => setSelectedId(null)} disabled={loading}>
+              Tutup
+            </button>
           </div>
         </div>
       )}

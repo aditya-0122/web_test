@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { socket } from "../../lib/socket";
 import {
   listFollowupReports,
   getDamageReport,
@@ -21,13 +22,24 @@ export default function Followups() {
     }
   };
 
+  const statusLabel = (s) => {
+    if (!s) return "-";
+    if (s === "approved_followup_admin") return "Approved Admin";
+    if (s === "butuh_followup_admin") return "Butuh Follow-up Admin";
+    if (s === "proses") return "Proses";
+    if (s === "fatal") return "Fatal";
+    if (s === "selesai") return "Selesai";
+    return s;
+  };
+
   const statusColor = (s) => {
     if (s === "proses") return "#f59e0b";
     if (s === "butuh_followup_admin") return "#2563eb";
+    if (s === "approved_followup_admin") return "#0ea5e9";
     if (s === "selesai") return "#16a34a";
-    return "#b00020"; 
+    return "#b00020";
   };
-  
+
   const lastResponse = (report) => {
     const arr = report?.technicianResponses || report?.technician_responses || [];
     if (!Array.isArray(arr) || arr.length === 0) return null;
@@ -63,9 +75,52 @@ export default function Followups() {
     }
   };
 
+  const reloadSelected = async (id) => {
+    try {
+      const full = await getDamageReport(id);
+      setSelected(full);
+    } catch {
+      // silent
+    }
+  };
+
   useEffect(() => {
     load();
   }, []);
+
+  // 🔴 REALTIME (NODE SOCKET)
+  useEffect(() => {
+    socket.emit("join", "admin");
+
+    const refresh = (payload = {}) => {
+      const reportId =
+        payload.damage_report_id ?? payload.report_id ?? payload.id ?? null;
+
+      load();
+
+      if (selected?.id && reportId && Number(selected.id) === Number(reportId)) {
+        reloadSelected(selected.id);
+      }
+    };
+
+    // event yang berkaitan dengan flow followup
+    socket.on("technician_response.created", refresh);
+    socket.on("technician_response.updated", refresh);
+    socket.on("damage_report.followup_created", refresh);
+    socket.on("damage_report.followup_approved", refresh);
+
+    // fallback event umum
+    socket.on("dashboard.refresh", refresh);
+
+    return () => {
+      socket.off("technician_response.created", refresh);
+      socket.off("technician_response.updated", refresh);
+      socket.off("damage_report.followup_created", refresh);
+      socket.off("damage_report.followup_approved", refresh);
+      socket.off("dashboard.refresh", refresh);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected]);
 
   const open = async (r) => {
     setMsg("");
@@ -76,7 +131,6 @@ export default function Followups() {
       const full = await getDamageReport(r.id);
       setSelected(full);
 
-      // default note: ambil note terakhir (opsional) biar admin tinggal tambah
       const last = lastResponse(full);
       setAdminNote(last?.note || "");
     } catch (e) {
@@ -91,8 +145,12 @@ export default function Followups() {
     setMsg("");
     setLoading(true);
     try {
-      await completeDamageReport({ id: selected.id, admin_note: adminNote });
-      setMsg("✅ Laporan ditandai selesai.");
+      await completeDamageReport({
+        id: selected.id,
+        admin_note: adminNote,
+      });
+
+      setMsg("✅ Follow-up disetujui oleh admin.");
       setSelected(null);
       await load();
     } catch (e) {
@@ -110,7 +168,7 @@ export default function Followups() {
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
           <div style={{ fontWeight: 900 }}>Butuh follow-up admin</div>
 
-          <button style={btn()} onClick={load} type="button" disabled={loading}>
+          <button style={btn()} onClick={load} disabled={loading}>
             {loading ? "Loading..." : "Refresh"}
           </button>
 
@@ -120,12 +178,22 @@ export default function Followups() {
         </div>
 
         {msg && (
-          <div style={{ marginTop: 10, color: msg.startsWith("✅") ? "#2563eb" : "#b00020", fontWeight: 800 }}>
+          <div
+            style={{
+              marginTop: 10,
+              color: msg.startsWith("✅") ? "#2563eb" : "#b00020",
+              fontWeight: 800,
+            }}
+          >
             {msg}
           </div>
         )}
 
-        <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse", marginTop: 10 }}>
+        <table
+          width="100%"
+          cellPadding="10"
+          style={{ borderCollapse: "collapse", marginTop: 10 }}
+        >
           <thead>
             <tr style={{ background: "#f3f4f6" }}>
               <th align="left">Vehicle</th>
@@ -135,7 +203,6 @@ export default function Followups() {
               <th align="left">Aksi</th>
             </tr>
           </thead>
-
           <tbody>
             {rows.map((r) => {
               const lr = lastResponse(r);
@@ -154,12 +221,12 @@ export default function Followups() {
                         fontWeight: 800,
                       }}
                     >
-                      {st}
+                      {statusLabel(st)}
                     </span>
                   </td>
                   <td>{fmt(r.created_at)}</td>
                   <td>
-                    <button style={btn()} onClick={() => open(r)} type="button" disabled={loading}>
+                    <button style={btn()} onClick={() => open(r)} disabled={loading}>
                       Detail
                     </button>
                   </td>
@@ -194,13 +261,15 @@ export default function Followups() {
                 <div><b>Teknisi terakhir:</b> {techLabel(lr)}</div>
                 <div>
                   <b>Status teknisi terakhir:</b>{" "}
-                  <span style={{ color: statusColor(st), fontWeight: 900 }}>{st}</span>
+                  <span style={{ color: statusColor(st), fontWeight: 900 }}>
+                    {statusLabel(st)}
+                  </span>
                 </div>
               </div>
             );
           })()}
 
-          <label style={{ display: "block" }}>
+          <label>
             Catatan Admin (opsional)
             <textarea
               value={adminNote}
@@ -210,11 +279,11 @@ export default function Followups() {
             />
           </label>
 
-          <div style={{ display: "flex", gap: 10, marginTop: 12, flexWrap: "wrap" }}>
-            <button style={btnPrimary()} onClick={complete} type="button" disabled={loading}>
+          <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
+            <button style={btnPrimary()} onClick={complete} disabled={loading}>
               Tandai Selesai
             </button>
-            <button style={btn()} onClick={() => setSelected(null)} type="button" disabled={loading}>
+            <button style={btn()} onClick={() => setSelected(null)} disabled={loading}>
               Tutup
             </button>
           </div>
@@ -224,6 +293,9 @@ export default function Followups() {
   );
 }
 
+/* =====================
+   STYLES (UNCHANGED)
+===================== */
 const card = () => ({
   background: "#fff",
   padding: 14,
@@ -231,14 +303,11 @@ const card = () => ({
   border: "1px solid #e5e7eb",
   boxShadow: "0 8px 18px rgba(15,23,42,0.06)",
 });
-
 const inp = () => ({
   padding: 10,
   borderRadius: 10,
   border: "1px solid #ddd",
-  outline: "none",
 });
-
 const btn = () => ({
   padding: "8px 10px",
   borderRadius: 10,
@@ -247,7 +316,6 @@ const btn = () => ({
   cursor: "pointer",
   fontWeight: 800,
 });
-
 const btnPrimary = () => ({
   padding: "8px 12px",
   borderRadius: 10,

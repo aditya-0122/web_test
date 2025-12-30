@@ -7,11 +7,14 @@ import {
   stockMove,
   updatePart,
 
-  // ✅ tambahan untuk approve/reject permintaan teknisi
+  //  approve/reject permintaan teknisi
   listPartUsages,
   approvePartUsage,
   rejectPartUsage,
 } from "../../services/inventoryService";
+
+// socket client
+import { socket } from "../../lib/socket";
 
 export default function Inventory() {
   const [search, setSearch] = useState("");
@@ -48,7 +51,6 @@ export default function Inventory() {
     setMsg("");
     try {
       const [p, m] = await Promise.all([listParts(search), listStockMovements()]);
-
       setParts(Array.isArray(p) ? p : []);
       setMoves(Array.isArray(m) ? m : []);
     } catch (e) {
@@ -75,10 +77,96 @@ export default function Inventory() {
     }
   };
 
+  // load awal + kalau search berubah
   useEffect(() => {
     loadAll();
     loadUsages();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
+
+  /* =====================
+     REALTIME SOCKET 
+     - Tidak ubah layout/UI
+     - Support 2 gaya server:
+       (A) emit event spesifik: "part_usage.requested", dst
+       (B) emit event umum: "event" payload {type: "..."}
+  ====================== */
+  useEffect(() => {
+    // connect socket sekali (aman kalau socket.io client auto-connect)
+    if (typeof socket?.connect === "function" && !socket.connected) {
+      socket.connect();
+    }
+
+    const joinAdminRoom = () => {
+      // dukung dua bentuk join biar kompatibel
+      try {
+        socket.emit("join", "admin");
+      } catch (_) {}
+      try {
+        socket.emit("join", { room: "admin" });
+      } catch (_) {}
+    };
+
+    const refreshUsages = () => loadUsages();
+    const refreshAll = () => {
+      loadAll();
+      loadUsages();
+    };
+
+    // === handler untuk server yang emit "event" umum ===
+    const onGenericEvent = (evt) => {
+      const type = evt?.type;
+
+      if (type === "part_usage.requested") refreshUsages();
+      if (type === "part_usage.rejected") refreshUsages();
+      if (type === "part_usage.approved") refreshAll();
+
+      if (type === "stock_movement.created") refreshAll();
+      if (type === "part.created" || type === "part.updated" || type === "part.deleted")
+        refreshAll();
+    };
+
+    // connect lifecycle
+    socket.on("connect", joinAdminRoom);
+
+    // kalau socket sudah keburu connected sebelum listener kepasang
+    if (socket.connected) joinAdminRoom();
+
+    // === event spesifik (recommended) ===
+    socket.on("part_usage.requested", refreshUsages);
+    socket.on("part_usage.rejected", refreshUsages);
+    socket.on("part_usage.approved", refreshAll);
+    socket.on("stock_movement.created", refreshAll);
+
+    // optional: kalau server kamu kirim event part CRUD
+    socket.on("part.created", refreshAll);
+    socket.on("part.updated", refreshAll);
+    socket.on("part.deleted", refreshAll);
+
+    // === event generic fallback ===
+    socket.on("event", onGenericEvent);
+
+    return () => {
+      socket.off("connect", joinAdminRoom);
+
+      socket.off("part_usage.requested", refreshUsages);
+      socket.off("part_usage.rejected", refreshUsages);
+      socket.off("part_usage.approved", refreshAll);
+      socket.off("stock_movement.created", refreshAll);
+
+      socket.off("part.created", refreshAll);
+      socket.off("part.updated", refreshAll);
+      socket.off("part.deleted", refreshAll);
+
+      socket.off("event", onGenericEvent);
+
+      // ❗jangan disconnect global socket di halaman ini,
+      // biar halaman lain tetap realtime juga.
+      // (kalau kamu sengaja pengen disconnect, baru nyalakan ini)
+      // socket.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const resetForm = () => {
     setName("");
@@ -195,7 +283,8 @@ export default function Inventory() {
   const uPartSku = (u) => u?.part?.sku ?? "-";
   const uQty = (u) => u?.qty ?? "-";
   const uTech = (u) => u?.technician?.username ?? u?.user?.username ?? "-";
-  const uReportId = (u) => u?.damage_report_id ?? u?.damageReport?.id ?? u?.damage_report?.id ?? "-";
+  const uReportId = (u) =>
+    u?.damage_report_id ?? u?.damageReport?.id ?? u?.damage_report?.id ?? "-";
   const uPlate = (u) => {
     const dr = u?.damageReport ?? u?.damage_report;
     const v = dr?.vehicle;
@@ -280,12 +369,7 @@ export default function Inventory() {
           <h3 style={{ marginTop: 0 }}>Stok Masuk (Restock)</h3>
 
           <form onSubmit={onMove} style={{ display: "grid", gap: 10 }}>
-            <select
-              value={partId}
-              onChange={(e) => setPartId(e.target.value)}
-              style={inp()}
-              required
-            >
+            <select value={partId} onChange={(e) => setPartId(e.target.value)} style={inp()} required>
               <option value="">Pilih sparepart</option>
               {parts.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -298,19 +382,8 @@ export default function Inventory() {
               <option value="IN">IN (Masuk)</option>
             </select>
 
-            <input
-              type="number"
-              value={qty}
-              onChange={(e) => setQty(e.target.value)}
-              style={inp()}
-              min={1}
-            />
-            <input
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Catatan (opsional)"
-              style={inp()}
-            />
+            <input type="number" value={qty} onChange={(e) => setQty(e.target.value)} style={inp()} min={1} />
+            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Catatan (opsional)" style={inp()} />
             <button style={btnPrimary()} disabled={loading}>
               Proses IN
             </button>
@@ -318,40 +391,21 @@ export default function Inventory() {
         </div>
       </div>
 
-      {/* ✅ CARD BARU: Approval request sparepart teknisi */}
+      {/* ✅ Approval request sparepart teknisi */}
       <div style={{ ...card(), marginTop: 16 }}>
         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
           <h3 style={{ margin: 0, flex: 1 }}>Approval Permintaan Sparepart (Teknisi)</h3>
-          <button
-            style={btnSecondary()}
-            onClick={loadUsages}
-            disabled={usageLoading}
-            type="button"
-          >
+          <button style={btnSecondary()} onClick={loadUsages} disabled={usageLoading} type="button">
             {usageLoading ? "Loading..." : "Refresh"}
           </button>
         </div>
 
         <div style={{ marginTop: 10, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-          <input
-            value={approveNote}
-            onChange={(e) => setApproveNote(e.target.value)}
-            placeholder="Catatan approve (opsional)"
-            style={inp()}
-          />
-          <input
-            value={rejectReason}
-            onChange={(e) => setRejectReason(e.target.value)}
-            placeholder="Alasan reject (opsional)"
-            style={inp()}
-          />
+          <input value={approveNote} onChange={(e) => setApproveNote(e.target.value)} placeholder="Catatan approve (opsional)" style={inp()} />
+          <input value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} placeholder="Alasan reject (opsional)" style={inp()} />
         </div>
 
-        <table
-          width="100%"
-          cellPadding="10"
-          style={{ borderCollapse: "collapse", marginTop: 10 }}
-        >
+        <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse", marginTop: 10 }}>
           <thead>
             <tr style={{ background: "#f3f4f6" }}>
               <th align="left">Tanggal</th>
@@ -408,11 +462,7 @@ export default function Inventory() {
           />
         </div>
 
-        <table
-          width="100%"
-          cellPadding="10"
-          style={{ borderCollapse: "collapse", marginTop: 10 }}
-        >
+        <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse", marginTop: 10 }}>
           <thead>
             <tr style={{ background: "#f3f4f6" }}>
               <th align="left">SKU</th>
@@ -433,17 +483,13 @@ export default function Inventory() {
                 <td
                   style={{
                     color:
-                      Number(p.stock) <= Number(p.min_stock ?? p.minStock ?? 0)
-                        ? "#b00020"
-                        : "#111",
+                      Number(p.stock) <= Number(p.min_stock ?? p.minStock ?? 0) ? "#b00020" : "#111",
                   }}
                 >
                   {p.stock}
                 </td>
                 <td>{p.min_stock ?? p.minStock}</td>
-                <td>
-                  {Number(p.buy_price ?? p.buyPrice ?? 0).toLocaleString("id-ID")}
-                </td>
+                <td>{Number(p.buy_price ?? p.buyPrice ?? 0).toLocaleString("id-ID")}</td>
                 <td style={{ display: "flex", gap: 8 }}>
                   <button style={btnSecondary()} onClick={() => onEdit(p)}>
                     Edit
@@ -487,11 +533,7 @@ export default function Inventory() {
                 <td>{m.qty}</td>
                 <td style={{ color: "#555" }}>
                   {m.note}
-                  {m.ref ? (
-                    <span style={{ color: "#888" }}> (ref: {m.ref})</span>
-                  ) : (
-                    ""
-                  )}
+                  {m.ref ? <span style={{ color: "#888" }}> (ref: {m.ref})</span> : ""}
                 </td>
               </tr>
             ))}
@@ -509,45 +551,83 @@ export default function Inventory() {
   );
 }
 
-const card = () => ({ background: "#fff", padding: 14, borderRadius: 14 });
-const inp = () => ({ padding: 10, borderRadius: 10, border: "1px solid #ddd" });
+// ====== THEME: LIGHT BLUE ======
+const theme = {
+  primary: "#3B82F6",        
+  primarySoft: "#DBEAFE",    
+  primaryBorder: "#BFDBFE",  
+  primaryDark: "#1D4ED8",    
+  text: "#0F172A",
+  muted: "#64748B",
+  danger: "#DC2626",
+  dangerBorder: "#FECACA",
+  white: "#FFFFFF",
+};
+
+const card = () => ({
+  background: theme.white,
+  padding: 14,
+  borderRadius: 14,
+  border: `1px solid ${theme.primaryBorder}`,
+  boxShadow: "0 4px 14px rgba(59,130,246,0.12)",
+});
+
+const inp = () => ({
+  padding: 10,
+  borderRadius: 10,
+  border: `1px solid ${theme.primaryBorder}`,
+  outline: "none",
+  background: theme.white,
+  color: theme.text,
+});
 
 const btnPrimary = () => ({
   padding: 10,
   borderRadius: 10,
   border: "none",
-  background: "#111",
+  background: theme.primary,
   color: "#fff",
   cursor: "pointer",
+  fontWeight: 600,
 });
+
 const btnPrimarySmall = () => ({
   padding: "6px 10px",
   borderRadius: 10,
   border: "none",
-  background: "#111",
+  background: theme.primary,
   color: "#fff",
   cursor: "pointer",
+  fontWeight: 600,
 });
+
 const btnSecondary = () => ({
   padding: "6px 10px",
   borderRadius: 10,
-  border: "1px solid #ddd",
-  background: "#fff",
-  color: "#111",
+  border: `1px solid ${theme.primaryBorder}`,
+  background: theme.primarySoft,
+  color: theme.primaryDark,
   cursor: "pointer",
+  fontWeight: 600,
 });
+
 const btnDanger = () => ({
   padding: "6px 10px",
   borderRadius: 10,
-  border: "1px solid #f2b8b5",
-  background: "#fff",
-  color: "#b00020",
+  border: `1px solid ${theme.dangerBorder}`,
+  background: "#FEF2F2",
+  color: theme.danger,
   cursor: "pointer",
+  fontWeight: 600,
 });
+
 const btnGhost = () => ({
   padding: "6px 10px",
   borderRadius: 10,
-  border: "1px solid #e5e7eb",
-  background: "#fff",
-  color: "#111",
+  border: `1px solid ${theme.primaryBorder}`,
+  background: theme.white,
+  color: theme.primaryDark,
+  cursor: "pointer",
 });
+
+

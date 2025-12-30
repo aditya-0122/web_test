@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { listUsers } from "../../services/usersService";
+import { listVehicles } from "../../services/vehiclesService";
+import { socket } from "../../lib/socket";
 import {
   createAssignment,
   deleteAssignment,
   listAssignments,
 } from "../../services/assignmentsService";
-import { listUsers } from "../../services/usersService";
-import { listVehicles } from "../../services/vehiclesService";
 
 export default function Assignments() {
   const [vehicleId, setVehicleId] = useState("");
@@ -41,6 +42,30 @@ export default function Assignments() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 🔴 REALTIME UPDATE (tanpa reload)
+  useEffect(() => {
+    // join admin room (aman walau dipanggil berkali-kali)
+    socket.emit("join", "admin");
+
+    const refresh = () => fetchAll();
+
+    // event khusus assignment
+    socket.on("assignment.created", refresh);
+    socket.on("assignment.deleted", refresh);
+    socket.on("assignment.updated", refresh);
+
+    // fallback event umum (kalau server kamu emit yang generik)
+    socket.on("dashboard.refresh", refresh);
+
+    return () => {
+      socket.off("assignment.created", refresh);
+      socket.off("assignment.deleted", refresh);
+      socket.off("assignment.updated", refresh);
+      socket.off("dashboard.refresh", refresh);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const onSave = async (e) => {
     e.preventDefault();
     setMsg("");
@@ -67,7 +92,6 @@ export default function Assignments() {
     }
   };
 
-  // Render dari backend: assignment punya vehicle & driver (karena with())
   const resolveVehicle = (a) => a?.vehicle?.plate_number || "-";
   const resolveDriver = (a) => a?.driver?.username || "-";
 

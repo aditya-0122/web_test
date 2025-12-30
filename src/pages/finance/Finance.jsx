@@ -7,6 +7,9 @@ import {
   updateTransaction,
 } from "../../services/financeService";
 
+// 🔴 REALTIME SOCKET (TAMBAHAN)
+import { socket } from "../../lib/socket";
+
 export default function Finance() {
   const nowMonth = new Date().toISOString().slice(0, 7);
   const [month, setMonth] = useState(nowMonth);
@@ -27,7 +30,11 @@ export default function Finance() {
   const loadTx = async () => {
     setLoading(true);
     try {
-      const rows = await listTransactions({ month, type: typeFilter, source: sourceFilter });
+      const rows = await listTransactions({
+        month,
+        type: typeFilter,
+        source: sourceFilter,
+      });
       setTx(Array.isArray(rows) ? rows : []);
     } catch (e) {
       setMsg(`❌ ${e.message || "Gagal load transaksi."}`);
@@ -41,6 +48,32 @@ export default function Finance() {
     loadTx();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month, typeFilter, sourceFilter]);
+
+  // ==========================
+  // 🔴 REALTIME LISTENER (TAMBAHAN)
+  // ==========================
+  useEffect(() => {
+    const refresh = () => loadTx();
+
+    socket.on("finance.transaction.created", refresh);
+    socket.on("finance.transaction.updated", refresh);
+    socket.on("finance.transaction.deleted", refresh);
+
+    socket.on("repair.finalized", refresh);
+    socket.on("part_usage.approved", refresh);
+    socket.on("stock.movement.created", refresh);
+
+    return () => {
+      socket.off("finance.transaction.created", refresh);
+      socket.off("finance.transaction.updated", refresh);
+      socket.off("finance.transaction.deleted", refresh);
+
+      socket.off("repair.finalized", refresh);
+      socket.off("part_usage.approved", refresh);
+      socket.off("stock.movement.created", refresh);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const income = sumByType(tx, "income");
   const expense = sumByType(tx, "expense");
@@ -85,6 +118,7 @@ export default function Finance() {
     setAmount(Number(t.amount || 0));
     setDate(String(t.date).slice(0, 10));
     setNote(t.note || "");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const onDelete = async (t) => {
@@ -103,12 +137,19 @@ export default function Finance() {
 
   return (
     <div>
-      <h2>Keuangan & Akuntansi</h2>
+      <h2 style={{ marginTop: 0 }}>Keuangan & Akuntansi</h2>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1.6fr", gap: 16 }}>
         {/* FORM INCOME */}
         <div style={card()}>
-          <h3>{editingId ? "Edit Income" : "Input Income"}</h3>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <h3 style={{ marginTop: 0, flex: 1 }}>{editingId ? "Edit Income" : "Input Income"}</h3>
+            {editingId && (
+              <button style={btnGhost()} type="button" onClick={resetForm}>
+                Batal Edit
+              </button>
+            )}
+          </div>
 
           <form onSubmit={onSubmit} style={{ display: "grid", gap: 10 }}>
             <input
@@ -131,17 +172,27 @@ export default function Finance() {
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inp()} />
             <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Catatan" style={inp()} />
 
-            <button style={btnPrimary()}>
-              {editingId ? "Update Income" : "Simpan Income"}
+            <button style={btnPrimary()} disabled={loading}>
+              {loading ? "Loading..." : editingId ? "Update Income" : "Simpan Income"}
             </button>
           </form>
 
-          {msg && <div style={{ marginTop: 10 }}>{msg}</div>}
+          {msg && (
+            <div
+              style={{
+                marginTop: 10,
+                color: msg.startsWith("❌") ? theme.danger : theme.primaryDark,
+                fontWeight: 600,
+              }}
+            >
+              {msg}
+            </div>
+          )}
         </div>
 
         {/* LAPORAN */}
         <div style={card()}>
-          <div style={{ display: "flex", gap: 10 }}>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
             <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} style={inp()} />
             <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} style={inp()}>
               <option value="">All</option>
@@ -156,44 +207,72 @@ export default function Finance() {
             </select>
           </div>
 
-          {loading && <div style={{ marginTop: 10 }}>Loading...</div>}
+          {loading && <div style={{ marginTop: 10, color: theme.muted }}>Loading...</div>}
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 10, marginTop: 10 }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(3,1fr)",
+              gap: 10,
+              marginTop: 10,
+            }}
+          >
             <Mini title="Income" value={income} />
             <Mini title="Expense" value={expense} />
             <Mini title="Net" value={income - expense} />
           </div>
 
-          <table width="100%" cellPadding="10" style={{ marginTop: 12 }}>
+          <table
+            width="100%"
+            cellPadding="10"
+            style={{ marginTop: 12, borderCollapse: "collapse" }}
+          >
             <thead>
-              <tr>
-                <th>Tanggal</th>
-                <th>Type</th>
-                <th>Kategori</th>
-                <th>Nominal</th>
-                <th>Note</th>
-                <th>Aksi</th>
+              <tr style={{ background: theme.primarySoft }}>
+                <th align="left">Tanggal</th>
+                <th align="left">Type</th>
+                <th align="left">Kategori</th>
+                <th align="left">Nominal</th>
+                <th align="left">Note</th>
+                <th align="left">Aksi</th>
               </tr>
             </thead>
             <tbody>
               {tx.map((t) => (
-                <tr key={t.id}>
+                <tr key={t.id} style={{ borderBottom: `1px solid ${theme.primaryBorder}` }}>
                   <td>{String(t.date).slice(0, 10)}</td>
-                  <td>{t.type}{t.type === "expense" && " (AUTO)"}</td>
+                  <td>
+                    <span style={pill(t.type)}>
+                      {t.type}
+                      {t.type === "expense" && " (AUTO)"}
+                    </span>
+                  </td>
                   <td>{t.category}</td>
                   <td>{Number(t.amount || 0).toLocaleString("id-ID")}</td>
-                  <td>{t.note}</td>
+                  <td style={{ color: theme.muted }}>{t.note}</td>
                   <td>
-                    {t.type === "income" && (
-                      <>
-                        <button onClick={() => onEdit(t)}>Edit</button>{" "}
-                        <button onClick={() => onDelete(t)}>Hapus</button>
-                      </>
+                    {t.type === "income" ? (
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        <button style={btnSecondary()} onClick={() => onEdit(t)}>
+                           Edit
+                        </button>
+                        <button style={btnDanger()} onClick={() => onDelete(t)}>
+                           Hapus
+                        </button>
+                      </div>
+                    ) : (
+                      <span style={{ color: theme.muted }}>-</span>
                     )}
                   </td>
                 </tr>
               ))}
-              {!tx.length && !loading && <tr><td colSpan="6">Tidak ada data.</td></tr>}
+              {!tx.length && !loading && (
+                <tr>
+                  <td colSpan="6" style={{ color: theme.muted }}>
+                    Tidak ada data.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -204,13 +283,104 @@ export default function Finance() {
 
 function Mini({ title, value }) {
   return (
-    <div style={{ padding: 12, background: "#f6f7fb" }}>
-      <div>{title}</div>
-      <b>{Number(value || 0).toLocaleString("id-ID")}</b>
+    <div
+      style={{
+        padding: 12,
+        borderRadius: 14,
+        background: theme.primarySoft,
+        border: `1px solid ${theme.primaryBorder}`,
+      }}
+    >
+      <div style={{ color: theme.primaryDark, fontWeight: 700 }}>{title}</div>
+      <b style={{ fontSize: 16, color: theme.text }}>
+        {Number(value || 0).toLocaleString("id-ID")}
+      </b>
     </div>
   );
 }
 
-const card = () => ({ background: "#fff", padding: 14 });
-const inp = () => ({ padding: 10, border: "1px solid #ddd" });
-const btnPrimary = () => ({ padding: 10, background: "#111", color: "#fff" });
+// ======================
+// THEME & STYLES (BIRU MUDA SENADA SIDEBAR)
+// ======================
+const theme = {
+  primary: "#3B82F6",
+  primarySoft: "#DBEAFE",
+  primaryBorder: "#BFDBFE",
+  primaryDark: "#1D4ED8",
+
+  text: "#0F172A",
+  muted: "#64748B",
+
+  danger: "#DC2626",
+  dangerBorder: "#FECACA",
+
+  white: "#FFFFFF",
+};
+
+const card = () => ({
+  background: theme.white,
+  padding: 14,
+  borderRadius: 14,
+  border: `1px solid ${theme.primaryBorder}`,
+  boxShadow: "0 4px 14px rgba(59,130,246,0.12)",
+});
+
+const inp = () => ({
+  padding: 10,
+  borderRadius: 10,
+  border: `1px solid ${theme.primaryBorder}`,
+  outline: "none",
+  background: theme.white,
+  color: theme.text,
+});
+
+const btnPrimary = () => ({
+  padding: 10,
+  borderRadius: 10,
+  border: "none",
+  background: theme.primary,
+  color: "#fff",
+  cursor: "pointer",
+  fontWeight: 700,
+});
+
+const btnSecondary = () => ({
+  padding: "6px 10px",
+  borderRadius: 10,
+  border: `1px solid ${theme.primaryBorder}`,
+  background: theme.primarySoft,
+  color: theme.primaryDark,
+  cursor: "pointer",
+  fontWeight: 700,
+});
+
+const btnDanger = () => ({
+  padding: "6px 10px",
+  borderRadius: 10,
+  border: `1px solid ${theme.dangerBorder}`,
+  background: "#FEF2F2",
+  color: theme.danger,
+  cursor: "pointer",
+  fontWeight: 700,
+});
+
+const btnGhost = () => ({
+  padding: "6px 10px",
+  borderRadius: 10,
+  border: `1px solid ${theme.primaryBorder}`,
+  background: theme.white,
+  color: theme.primaryDark,
+  cursor: "pointer",
+  fontWeight: 700,
+});
+
+const pill = (type) => ({
+  display: "inline-block",
+  padding: "4px 10px",
+  borderRadius: 999,
+  fontSize: 12,
+  fontWeight: 800,
+  border: `1px solid ${theme.primaryBorder}`,
+  background: type === "income" ? "#ECFEFF" : "#EFF6FF",
+  color: theme.primaryDark,
+});

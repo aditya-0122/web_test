@@ -6,41 +6,32 @@ import {
   updateVehicle,
 } from "../../services/vehiclesService";
 
+// 🔴 REALTIME SOCKET (TAMBAHAN)
+import { socket } from "../../lib/socket";
+
 export default function VehiclesList() {
-  // ===== FORM STATE =====
   const [brand, setBrand] = useState("");
   const [model, setModel] = useState("");
   const [plateNumber, setPlateNumber] = useState("");
   const [year, setYear] = useState("");
 
-  // ===== SEARCH + DEBOUNCE =====
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounce(search, 250);
 
-  // ===== REFRESH KEY =====
   const [refreshKey, setRefreshKey] = useState(0);
-
-  // ===== SORT =====
-  const [sort, setSort] = useState({ key: "brand", dir: "asc" }); // brand|plate_number|model|year
-
-  // ===== TOAST =====
+  const [sort, setSort] = useState({ key: "brand", dir: "asc" });
   const [toast, setToast] = useState(null);
-
-  // ===== DELETE MODAL =====
   const [deleteTarget, setDeleteTarget] = useState(null);
 
-  // ===== INLINE EDIT =====
   const [editingId, setEditingId] = useState(null);
   const [editBrand, setEditBrand] = useState("");
   const [editModel, setEditModel] = useState("");
   const [editPlateNumber, setEditPlateNumber] = useState("");
   const [editYear, setEditYear] = useState("");
 
-  // ===== DATA STATE (ASYNC) =====
   const [vehiclesRaw, setVehiclesRaw] = useState([]);
   const [loading, setLoading] = useState(false);
 
-  // ===== HELPERS =====
   const refresh = () => setRefreshKey((x) => x + 1);
   const showToast = (type, msg) => setToast({ type, msg });
 
@@ -51,16 +42,11 @@ export default function VehiclesList() {
     return n;
   };
 
-  /* =========================
-     PLATE VALIDATION (WAJIB "B 1239 ODF")
-  ========================= */
   const isValidPlateFormat = (s) => {
     const plate = normalizePlateFinal(s);
-    // [Huruf 1-2] spasi [Angka 1-4] spasi [Huruf 1-3]
     return /^[A-Z]{1,2}\s\d{1,4}\s[A-Z]{1,3}$/.test(plate);
   };
 
-  // brand wajib minimal 2 char, plate wajib format dengan spasi
   const validateForm = (b, p) => {
     const brandOk = (b ?? "").trim().length >= 2;
     const plateOk = isValidPlateFormat(p);
@@ -69,7 +55,7 @@ export default function VehiclesList() {
 
   const canSubmit = validateForm(brand, plateNumber);
 
-  // ===== FETCH VEHICLES (ASYNC) =====
+  // ===== FETCH VEHICLES =====
   useEffect(() => {
     let alive = true;
 
@@ -91,9 +77,31 @@ export default function VehiclesList() {
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshKey]);
 
-  // ===== FILTER (CLIENT-SIDE SEARCH) =====
+  // 🔴 REALTIME: kalau ada perubahan kendaraan/assignment juga boleh refresh list kendaraan
+  useEffect(() => {
+    socket.emit("join", "admin");
+
+    const onRealtime = () => refresh();
+
+    // idealnya server emit salah satu event ini:
+    socket.on("vehicle.created", onRealtime);
+    socket.on("vehicle.updated", onRealtime);
+    socket.on("vehicle.deleted", onRealtime);
+
+    // fallback event umum
+    socket.on("dashboard.refresh", onRealtime);
+
+    return () => {
+      socket.off("vehicle.created", onRealtime);
+      socket.off("vehicle.updated", onRealtime);
+      socket.off("vehicle.deleted", onRealtime);
+      socket.off("dashboard.refresh", onRealtime);
+    };
+  }, []);
+
   const filtered = useMemo(() => {
     const q = (debouncedSearch || "").trim().toLowerCase();
     if (!q) return vehiclesRaw;
@@ -103,13 +111,10 @@ export default function VehiclesList() {
       const model = (v.model || "").toLowerCase();
       const plate = (v.plate_number || "").toLowerCase();
       const year = v.year != null ? String(v.year) : "";
-      return (
-        brand.includes(q) || model.includes(q) || plate.includes(q) || year.includes(q)
-      );
+      return brand.includes(q) || model.includes(q) || plate.includes(q) || year.includes(q);
     });
   }, [vehiclesRaw, debouncedSearch]);
 
-  // ===== SORTED VEHICLES =====
   const vehicles = useMemo(() => {
     const arr = [...filtered];
     const { key, dir } = sort;
@@ -125,7 +130,6 @@ export default function VehiclesList() {
     return arr;
   }, [filtered, sort]);
 
-  // ===== ADD =====
   const onAdd = async (e) => {
     e.preventDefault();
 
@@ -154,7 +158,6 @@ export default function VehiclesList() {
     }
   };
 
-  // ===== DELETE =====
   const requestDelete = (v) => setDeleteTarget(v);
 
   const confirmDelete = async () => {
@@ -169,7 +172,6 @@ export default function VehiclesList() {
     }
   };
 
-  // ===== EDIT =====
   const startEdit = (v) => {
     setEditingId(v.id);
     setEditBrand(v.brand || "");
@@ -209,7 +211,6 @@ export default function VehiclesList() {
     }
   };
 
-  // ===== SORT TOGGLE =====
   const toggleSort = (key) => {
     setSort((prev) => {
       if (prev.key !== key) return { key, dir: "asc" };
@@ -275,20 +276,13 @@ export default function VehiclesList() {
           </form>
 
           <p style={{ marginTop: 10, color: THEME.textMuted, fontSize: 13 }}>
-            Plate number wajib unik. Kalau sama, backend bakal nolak (tegas tapi adil).
+            Plate number wajib unik.
           </p>
         </div>
 
         {/* RIGHT: LIST */}
         <div style={card()}>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-            }}
-          >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
             <h3 style={{ marginTop: 0, color: THEME.textTitle }}>Daftar Kendaraan</h3>
             <div style={{ color: THEME.textMuted, fontSize: 13 }}>
               Total: <b style={{ color: THEME.textStrong }}>{vehicles.length}</b>
@@ -312,11 +306,7 @@ export default function VehiclesList() {
                 <th align="left" style={thClickable()} onClick={() => toggleSort("model")}>
                   Model {sortIcon(sort, "model")}
                 </th>
-                <th
-                  align="left"
-                  style={thClickable()}
-                  onClick={() => toggleSort("plate_number")}
-                >
+                <th align="left" style={thClickable()} onClick={() => toggleSort("plate_number")}>
                   Plate {sortIcon(sort, "plate_number")}
                 </th>
                 <th align="left" style={thClickable()} onClick={() => toggleSort("year")}>
@@ -363,9 +353,7 @@ export default function VehiclesList() {
                         <input
                           value={editPlateNumber}
                           onChange={(e) => setEditPlateNumber(normalizePlateTyping(e.target.value))}
-                          onBlur={() =>
-                            setEditPlateNumber(normalizePlateFinal(editPlateNumber))
-                          }
+                          onBlur={() => setEditPlateNumber(normalizePlateFinal(editPlateNumber))}
                           style={{ ...inp(), width: "100%" }}
                           disabled={loading}
                         />
@@ -401,31 +389,16 @@ export default function VehiclesList() {
                           >
                             Simpan
                           </button>
-                          <button
-                            onClick={cancelEdit}
-                            style={btnGhost()}
-                            type="button"
-                            disabled={loading}
-                          >
+                          <button onClick={cancelEdit} style={btnGhost()} type="button" disabled={loading}>
                             Batal
                           </button>
                         </>
                       ) : (
                         <>
-                          <button
-                            onClick={() => startEdit(v)}
-                            style={btnGhost()}
-                            type="button"
-                            disabled={loading}
-                          >
+                          <button onClick={() => startEdit(v)} style={btnGhost()} type="button" disabled={loading}>
                             Edit
                           </button>
-                          <button
-                            onClick={() => requestDelete(v)}
-                            style={btnDanger()}
-                            type="button"
-                            disabled={loading}
-                          >
+                          <button onClick={() => requestDelete(v)} style={btnDanger()} type="button" disabled={loading}>
                             Hapus
                           </button>
                         </>
@@ -438,9 +411,7 @@ export default function VehiclesList() {
               {!vehicles.length && (
                 <tr>
                   <td colSpan="5" style={{ color: THEME.textMuted }}>
-                    {loading
-                      ? "Memuat data..."
-                      : "Belum ada data. Tambahin 1 dulu biar tabelnya punya teman ngobrol."}
+                    {loading ? "Memuat data..." : "Belum ada data. Tambahin 1 dulu biar tabelnya punya teman ngobrol."}
                   </td>
                 </tr>
               )}
@@ -455,11 +426,7 @@ export default function VehiclesList() {
         onClose={() => setDeleteTarget(null)}
         footer={
           <>
-            <button
-              style={btnGhost()}
-              onClick={() => setDeleteTarget(null)}
-              disabled={loading}
-            >
+            <button style={btnGhost()} onClick={() => setDeleteTarget(null)} disabled={loading}>
               Batal
             </button>
             <button style={btnDanger()} onClick={confirmDelete} disabled={loading}>
@@ -484,9 +451,6 @@ export default function VehiclesList() {
   );
 }
 
-/* =========================
-   HOOK: DEBOUNCE
-========================= */
 function useDebounce(value, delay = 300) {
   const [v, setV] = useState(value);
   useEffect(() => {
@@ -496,26 +460,17 @@ function useDebounce(value, delay = 300) {
   return v;
 }
 
-/* =========================
-   PLATE NORMALIZE
-========================= */
 function normalizePlateTyping(s) {
-  // enak buat input: boleh trailing space, tapi tetap rapi
   return (s || "")
     .toUpperCase()
     .replace(/[^A-Z0-9 ]/g, " ")
     .replace(/\s+/g, " ")
-    .replace(/^\s+/, ""); // hapus spasi di depan saja
+    .replace(/^\s+/, "");
 }
-
 function normalizePlateFinal(s) {
-  // buat simpan: no leading/trailing spaces
   return normalizePlateTyping(s).trim();
 }
 
-/* =========================
-   UI: HIGHLIGHT
-========================= */
 function Highlighted({ text, q, strong }) {
   const t = (text ?? "").toString();
   const query = (q ?? "").trim();
@@ -547,9 +502,6 @@ function Highlighted({ text, q, strong }) {
   );
 }
 
-/* =========================
-   UI: TOAST
-========================= */
 function Toast({ toast, onClose }) {
   useEffect(() => {
     if (!toast) return;
@@ -583,9 +535,6 @@ function Toast({ toast, onClose }) {
   );
 }
 
-/* =========================
-   UI: MODAL
-========================= */
 function Modal({ open, title, children, footer, onClose }) {
   if (!open) return null;
 
@@ -637,17 +586,11 @@ function Modal({ open, title, children, footer, onClose }) {
   );
 }
 
-/* =========================
-   SORT ICON
-========================= */
 function sortIcon(sort, key) {
   if (sort.key !== key) return <span style={{ opacity: 0.35 }}>↕</span>;
   return sort.dir === "asc" ? <span>↑</span> : <span>↓</span>;
 }
 
-/* =========================
-   THEME + STYLES
-========================= */
 const THEME = {
   primary: "#2563eb",
   softBg: "#eff6ff",
