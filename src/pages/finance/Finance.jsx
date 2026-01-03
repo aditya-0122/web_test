@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   createTransaction,
   deleteTransaction,
@@ -27,6 +27,12 @@ export default function Finance() {
   const [tx, setTx] = useState([]); // ✅ HARUS array
   const [loading, setLoading] = useState(false);
 
+  // ==========================
+  // ✅ PAGINATION (5 DATA / PAGE)
+  // ==========================
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 5;
+
   const loadTx = async () => {
     setLoading(true);
     try {
@@ -47,6 +53,11 @@ export default function Finance() {
   useEffect(() => {
     loadTx();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [month, typeFilter, sourceFilter]);
+
+  // reset page tiap filter berubah
+  useEffect(() => {
+    setPage(1);
   }, [month, typeFilter, sourceFilter]);
 
   // ==========================
@@ -77,6 +88,18 @@ export default function Finance() {
 
   const income = sumByType(tx, "income");
   const expense = sumByType(tx, "expense");
+
+  // ==========================
+  // ✅ PAGINATION COMPUTED
+  // ==========================
+  const totalPages = useMemo(() => {
+    return Math.max(1, Math.ceil(tx.length / PAGE_SIZE));
+  }, [tx.length]);
+
+  const pageTx = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return tx.slice(start, start + PAGE_SIZE);
+  }, [tx, page]);
 
   const resetForm = () => {
     setCategory("");
@@ -222,59 +245,111 @@ export default function Finance() {
             <Mini title="Net" value={income - expense} />
           </div>
 
-          <table
-            width="100%"
-            cellPadding="10"
-            style={{ marginTop: 12, borderCollapse: "collapse" }}
+          {/* TABLE WRAPPER (biar gak memanjang) */}
+          <div
+            style={{
+              marginTop: 12,
+              maxHeight: 360, // atur sesuai kebutuhan
+              overflowY: "auto",
+              borderRadius: 12,
+              border: `1px solid ${theme.primaryBorder}`,
+            }}
           >
-            <thead>
-              <tr style={{ background: theme.primarySoft }}>
-                <th align="left">Tanggal</th>
-                <th align="left">Type</th>
-                <th align="left">Kategori</th>
-                <th align="left">Nominal</th>
-                <th align="left">Note</th>
-                <th align="left">Aksi</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tx.map((t) => (
-                <tr key={t.id} style={{ borderBottom: `1px solid ${theme.primaryBorder}` }}>
-                  <td>{String(t.date).slice(0, 10)}</td>
-                  <td>
-                    <span style={pill(t.type)}>
-                      {t.type}
-                      {t.type === "expense" && " (AUTO)"}
-                    </span>
-                  </td>
-                  <td>{t.category}</td>
-                  <td>{Number(t.amount || 0).toLocaleString("id-ID")}</td>
-                  <td style={{ color: theme.muted }}>{t.note}</td>
-                  <td>
-                    {t.type === "income" ? (
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        <button style={btnSecondary()} onClick={() => onEdit(t)}>
-                           Edit
-                        </button>
-                        <button style={btnDanger()} onClick={() => onDelete(t)}>
-                           Hapus
-                        </button>
-                      </div>
-                    ) : (
-                      <span style={{ color: theme.muted }}>-</span>
-                    )}
-                  </td>
+            <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse" }}>
+              <thead>
+                <tr style={{ background: theme.primarySoft, position: "sticky", top: 0, zIndex: 2 }}>
+                  <th align="left">Tanggal</th>
+                  <th align="left">Type</th>
+                  <th align="left">Kategori</th>
+                  <th align="left">Nominal</th>
+                  <th align="left">Note</th>
+                  <th align="left">Aksi</th>
                 </tr>
-              ))}
-              {!tx.length && !loading && (
-                <tr>
-                  <td colSpan="6" style={{ color: theme.muted }}>
-                    Tidak ada data.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {pageTx.map((t) => (
+                  <tr key={t.id} style={{ borderBottom: `1px solid ${theme.primaryBorder}` }}>
+                    <td>{String(t.date).slice(0, 10)}</td>
+                    <td>
+                      <span style={pill(t.type)}>
+                        {t.type}
+                        {t.type === "expense" && " (AUTO)"}
+                      </span>
+                    </td>
+                    <td>{t.category}</td>
+                    <td>{Number(t.amount || 0).toLocaleString("id-ID")}</td>
+                    <td style={{ color: theme.muted }}>{t.note}</td>
+                    <td>
+                      {t.type === "income" ? (
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          <button style={btnSecondary()} onClick={() => onEdit(t)}>
+                            Edit
+                          </button>
+                          <button style={btnDanger()} onClick={() => onDelete(t)}>
+                            Hapus
+                          </button>
+                        </div>
+                      ) : (
+                        <span style={{ color: theme.muted }}>-</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+
+                {!tx.length && !loading && (
+                  <tr>
+                    <td colSpan="6" style={{ color: theme.muted }}>
+                      Tidak ada data.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* PAGINATION */}
+          {tx.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginTop: 10,
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ color: theme.muted, fontWeight: 600 }}>
+                Halaman {page} / {totalPages} — Menampilkan {pageTx.length} dari {tx.length} data
+              </div>
+
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  style={{
+                    ...btnSecondary(),
+                    opacity: page === 1 ? 0.6 : 1,
+                    cursor: page === 1 ? "not-allowed" : "pointer",
+                  }}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={page === 1}
+                >
+                  Prev
+                </button>
+
+                <button
+                  style={{
+                    ...btnSecondary(),
+                    opacity: page === totalPages ? 0.6 : 1,
+                    cursor: page === totalPages ? "not-allowed" : "pointer",
+                  }}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={page === totalPages}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -292,9 +367,7 @@ function Mini({ title, value }) {
       }}
     >
       <div style={{ color: theme.primaryDark, fontWeight: 700 }}>{title}</div>
-      <b style={{ fontSize: 16, color: theme.text }}>
-        {Number(value || 0).toLocaleString("id-ID")}
-      </b>
+      <b style={{ fontSize: 16, color: theme.text }}>{Number(value || 0).toLocaleString("id-ID")}</b>
     </div>
   );
 }

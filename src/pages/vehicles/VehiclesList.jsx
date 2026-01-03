@@ -19,7 +19,11 @@ export default function VehiclesList() {
   const debouncedSearch = useDebounce(search, 250);
 
   const [refreshKey, setRefreshKey] = useState(0);
+
+  // ✅ default: urut berdasarkan brand biar rapih
+  // NOTE: kamu masih bisa klik header untuk sort lain
   const [sort, setSort] = useState({ key: "brand", dir: "asc" });
+
   const [toast, setToast] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
 
@@ -31,6 +35,12 @@ export default function VehiclesList() {
 
   const [vehiclesRaw, setVehiclesRaw] = useState([]);
   const [loading, setLoading] = useState(false);
+
+  // ==========================
+  // ✅ PAGINATION
+  // ==========================
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 5;
 
   const refresh = () => setRefreshKey((x) => x + 1);
   const showToast = (type, msg) => setToast({ type, msg });
@@ -80,18 +90,16 @@ export default function VehiclesList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshKey]);
 
-  // 🔴 REALTIME: kalau ada perubahan kendaraan/assignment juga boleh refresh list kendaraan
+  // 🔴 REALTIME: refresh kalau ada perubahan kendaraan
   useEffect(() => {
     socket.emit("join", "admin");
 
     const onRealtime = () => refresh();
 
-    // idealnya server emit salah satu event ini:
     socket.on("vehicle.created", onRealtime);
     socket.on("vehicle.updated", onRealtime);
     socket.on("vehicle.deleted", onRealtime);
 
-    // fallback event umum
     socket.on("dashboard.refresh", onRealtime);
 
     return () => {
@@ -115,20 +123,67 @@ export default function VehiclesList() {
     });
   }, [vehiclesRaw, debouncedSearch]);
 
+  // ==========================
+  // ✅ SORTING: urut brand dulu biar rapih
+  // - brand jadi primary sort
+  // - kalau brand sama, urut model
+  // - kalau masih sama, urut plate
+  // - tetap bisa toggle sort lewat header, tapi brand tetap dipakai sebagai tie-breaker
+  // ==========================
   const vehicles = useMemo(() => {
     const arr = [...filtered];
     const { key, dir } = sort;
 
+    const norm = (v) => (v ?? "").toString().toLowerCase().trim();
+
     arr.sort((a, b) => {
-      const va = (a[key] ?? "").toString().toLowerCase();
-      const vb = (b[key] ?? "").toString().toLowerCase();
+      const va = norm(a[key]);
+      const vb = norm(b[key]);
+
       if (va < vb) return dir === "asc" ? -1 : 1;
       if (va > vb) return dir === "asc" ? 1 : -1;
+
+      // tie-breaker: brand -> model -> plate_number
+      const ba = norm(a.brand);
+      const bb = norm(b.brand);
+      if (ba < bb) return -1;
+      if (ba > bb) return 1;
+
+      const ma = norm(a.model);
+      const mb = norm(b.model);
+      if (ma < mb) return -1;
+      if (ma > mb) return 1;
+
+      const pa = norm(a.plate_number);
+      const pb = norm(b.plate_number);
+      if (pa < pb) return -1;
+      if (pa > pb) return 1;
+
       return 0;
     });
 
     return arr;
   }, [filtered, sort]);
+
+  // ==========================
+  // ✅ PAGINATION COMPUTED
+  // ==========================
+  const totalPages = useMemo(() => Math.max(1, Math.ceil(vehicles.length / PAGE_SIZE)), [vehicles.length]);
+
+  const pageVehicles = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return vehicles.slice(start, start + PAGE_SIZE);
+  }, [vehicles, page]);
+
+  // reset page jika search/sort berubah biar gak nyangkut di page akhir
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, sort.key, sort.dir, vehiclesRaw.length]);
+
+  // pastikan page valid kalau totalPages mengecil
+  useEffect(() => {
+    setPage((p) => Math.min(p, totalPages));
+  }, [totalPages]);
 
   const onAdd = async (e) => {
     e.preventDefault();
@@ -297,126 +352,191 @@ export default function VehiclesList() {
             disabled={loading}
           />
 
-          <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse" }}>
-            <thead>
-              <tr style={{ background: THEME.tableHeadBg, color: THEME.textTitle }}>
-                <th align="left" style={thClickable()} onClick={() => toggleSort("brand")}>
-                  Brand {sortIcon(sort, "brand")}
-                </th>
-                <th align="left" style={thClickable()} onClick={() => toggleSort("model")}>
-                  Model {sortIcon(sort, "model")}
-                </th>
-                <th align="left" style={thClickable()} onClick={() => toggleSort("plate_number")}>
-                  Plate {sortIcon(sort, "plate_number")}
-                </th>
-                <th align="left" style={thClickable()} onClick={() => toggleSort("year")}>
-                  Year {sortIcon(sort, "year")}
-                </th>
-                <th align="left">Aksi</th>
-              </tr>
-            </thead>
+          {/* wrapper biar gak kepanjangan */}
+          <div
+            style={{
+              maxHeight: 360,
+              overflowY: "auto",
+              borderRadius: 12,
+              border: `1px solid ${THEME.borderSoft}`,
+              background: "#fff",
+            }}
+          >
+            <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse" }}>
+              <thead>
+                <tr
+                  style={{
+                    background: THEME.tableHeadBg,
+                    color: THEME.textTitle,
+                    position: "sticky",
+                    top: 0,
+                    zIndex: 2,
+                  }}
+                >
+                  <th align="left" style={thClickable()} onClick={() => toggleSort("brand")}>
+                    Brand {sortIcon(sort, "brand")}
+                  </th>
+                  <th align="left" style={thClickable()} onClick={() => toggleSort("model")}>
+                    Model {sortIcon(sort, "model")}
+                  </th>
+                  <th align="left" style={thClickable()} onClick={() => toggleSort("plate_number")}>
+                    Plate {sortIcon(sort, "plate_number")}
+                  </th>
+                  <th align="left" style={thClickable()} onClick={() => toggleSort("year")}>
+                    Year {sortIcon(sort, "year")}
+                  </th>
+                  <th align="left">Aksi</th>
+                </tr>
+              </thead>
 
-            <tbody>
-              {vehicles.map((v) => {
-                const isEditing = editingId === v.id;
+              <tbody>
+                {pageVehicles.map((v) => {
+                  const isEditing = editingId === v.id;
 
-                return (
-                  <tr key={v.id} style={{ borderBottom: `1px solid ${THEME.borderSoft}` }}>
-                    <td style={{ color: THEME.textBody }}>
-                      {isEditing ? (
-                        <input
-                          value={editBrand}
-                          onChange={(e) => setEditBrand(e.target.value)}
-                          style={{ ...inp(), width: "100%" }}
-                          disabled={loading}
-                        />
-                      ) : (
-                        <Highlighted text={v.brand} q={debouncedSearch} />
-                      )}
-                    </td>
-
-                    <td style={{ color: THEME.textBody }}>
-                      {isEditing ? (
-                        <input
-                          value={editModel}
-                          onChange={(e) => setEditModel(e.target.value)}
-                          style={{ ...inp(), width: "100%" }}
-                          disabled={loading}
-                        />
-                      ) : (
-                        <Highlighted text={v.model} q={debouncedSearch} />
-                      )}
-                    </td>
-
-                    <td>
-                      {isEditing ? (
-                        <input
-                          value={editPlateNumber}
-                          onChange={(e) => setEditPlateNumber(normalizePlateTyping(e.target.value))}
-                          onBlur={() => setEditPlateNumber(normalizePlateFinal(editPlateNumber))}
-                          style={{ ...inp(), width: "100%" }}
-                          disabled={loading}
-                        />
-                      ) : (
-                        <b style={{ color: THEME.textStrong }}>
-                          <Highlighted text={v.plate_number} q={debouncedSearch} strong />
-                        </b>
-                      )}
-                    </td>
-
-                    <td style={{ color: THEME.textBody }}>
-                      {isEditing ? (
-                        <input
-                          value={editYear}
-                          onChange={(e) => setEditYear(e.target.value.replace(/[^\d]/g, ""))}
-                          style={{ ...inp(), width: "100%" }}
-                          inputMode="numeric"
-                          disabled={loading}
-                        />
-                      ) : (
-                        <span>{v.year ?? "-"}</span>
-                      )}
-                    </td>
-
-                    <td style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      {isEditing ? (
-                        <>
-                          <button
-                            onClick={() => saveEdit(v.id)}
-                            style={btnPrimary(false)}
-                            type="button"
+                  return (
+                    <tr key={v.id} style={{ borderBottom: `1px solid ${THEME.borderSoft}` }}>
+                      <td style={{ color: THEME.textBody }}>
+                        {isEditing ? (
+                          <input
+                            value={editBrand}
+                            onChange={(e) => setEditBrand(e.target.value)}
+                            style={{ ...inp(), width: "100%" }}
                             disabled={loading}
-                          >
-                            Simpan
-                          </button>
-                          <button onClick={cancelEdit} style={btnGhost()} type="button" disabled={loading}>
-                            Batal
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button onClick={() => startEdit(v)} style={btnGhost()} type="button" disabled={loading}>
-                            Edit
-                          </button>
-                          <button onClick={() => requestDelete(v)} style={btnDanger()} type="button" disabled={loading}>
-                            Hapus
-                          </button>
-                        </>
-                      )}
+                          />
+                        ) : (
+                          <Highlighted text={v.brand} q={debouncedSearch} />
+                        )}
+                      </td>
+
+                      <td style={{ color: THEME.textBody }}>
+                        {isEditing ? (
+                          <input
+                            value={editModel}
+                            onChange={(e) => setEditModel(e.target.value)}
+                            style={{ ...inp(), width: "100%" }}
+                            disabled={loading}
+                          />
+                        ) : (
+                          <Highlighted text={v.model} q={debouncedSearch} />
+                        )}
+                      </td>
+
+                      <td>
+                        {isEditing ? (
+                          <input
+                            value={editPlateNumber}
+                            onChange={(e) => setEditPlateNumber(normalizePlateTyping(e.target.value))}
+                            onBlur={() => setEditPlateNumber(normalizePlateFinal(editPlateNumber))}
+                            style={{ ...inp(), width: "100%" }}
+                            disabled={loading}
+                          />
+                        ) : (
+                          <b style={{ color: THEME.textStrong }}>
+                            <Highlighted text={v.plate_number} q={debouncedSearch} strong />
+                          </b>
+                        )}
+                      </td>
+
+                      <td style={{ color: THEME.textBody }}>
+                        {isEditing ? (
+                          <input
+                            value={editYear}
+                            onChange={(e) => setEditYear(e.target.value.replace(/[^\d]/g, ""))}
+                            style={{ ...inp(), width: "100%" }}
+                            inputMode="numeric"
+                            disabled={loading}
+                          />
+                        ) : (
+                          <span>{v.year ?? "-"}</span>
+                        )}
+                      </td>
+
+                      <td style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        {isEditing ? (
+                          <>
+                            <button
+                              onClick={() => saveEdit(v.id)}
+                              style={btnPrimary(false)}
+                              type="button"
+                              disabled={loading}
+                            >
+                              Simpan
+                            </button>
+                            <button onClick={cancelEdit} style={btnGhost()} type="button" disabled={loading}>
+                              Batal
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button onClick={() => startEdit(v)} style={btnGhost()} type="button" disabled={loading}>
+                              Edit
+                            </button>
+                            <button onClick={() => requestDelete(v)} style={btnDanger()} type="button" disabled={loading}>
+                              Hapus
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+
+                {!vehicles.length && (
+                  <tr>
+                    <td colSpan="5" style={{ color: THEME.textMuted }}>
+                      {loading ? "Memuat data..." : "Belum ada data. Tambahin 1 dulu biar tabelnya punya teman ngobrol."}
                     </td>
                   </tr>
-                );
-              })}
+                )}
+              </tbody>
+            </table>
+          </div>
 
-              {!vehicles.length && (
-                <tr>
-                  <td colSpan="5" style={{ color: THEME.textMuted }}>
-                    {loading ? "Memuat data..." : "Belum ada data. Tambahin 1 dulu biar tabelnya punya teman ngobrol."}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+          {/* PAGINATION CONTROLS */}
+          {vehicles.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginTop: 10,
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ color: THEME.textMuted, fontWeight: 700, fontSize: 13 }}>
+                Halaman {page} / {totalPages} — Menampilkan {pageVehicles.length} dari {vehicles.length} data
+              </div>
+
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  style={{
+                    ...btnGhost(),
+                    opacity: page === 1 ? 0.6 : 1,
+                    cursor: page === 1 ? "not-allowed" : "pointer",
+                  }}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={page === 1}
+                  type="button"
+                >
+                  Prev
+                </button>
+
+                <button
+                  style={{
+                    ...btnGhost(),
+                    opacity: page === totalPages ? 0.6 : 1,
+                    cursor: page === totalPages ? "not-allowed" : "pointer",
+                  }}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={page === totalPages}
+                  type="button"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -426,10 +546,10 @@ export default function VehiclesList() {
         onClose={() => setDeleteTarget(null)}
         footer={
           <>
-            <button style={btnGhost()} onClick={() => setDeleteTarget(null)} disabled={loading}>
+            <button style={btnGhost()} onClick={() => setDeleteTarget(null)} disabled={loading} type="button">
               Batal
             </button>
-            <button style={btnDanger()} onClick={confirmDelete} disabled={loading}>
+            <button style={btnDanger()} onClick={confirmDelete} disabled={loading} type="button">
               Ya, Hapus
             </button>
           </>

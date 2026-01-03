@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createUser, deleteUser, listUsers, toggleUserActive } from "../../services/usersService";
 import { socket } from "../../lib/socket";
 
@@ -16,6 +16,10 @@ export default function UsersList() {
 
   const [users, setUsers] = useState([]);
   const [refreshKey, setRefreshKey] = useState(0);
+
+  // ✅ DataTable: pagination + scroll
+  const PAGE_SIZE = 10;
+  const [page, setPage] = useState(1);
 
   const refresh = () => setRefreshKey((x) => x + 1);
 
@@ -45,6 +49,11 @@ export default function UsersList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role, debouncedSearch, refreshKey]);
 
+  // reset page saat filter berubah
+  useEffect(() => {
+    setPage(1);
+  }, [role, debouncedSearch]);
+
   // 🔴 REALTIME LISTENER
   useEffect(() => {
     socket.emit("join", "admin");
@@ -55,7 +64,6 @@ export default function UsersList() {
     socket.on("user.updated", onRealtime);
     socket.on("user.deleted", onRealtime);
 
-    // fallback event umum
     socket.on("dashboard.refresh", onRealtime);
 
     return () => {
@@ -118,6 +126,30 @@ export default function UsersList() {
       setLoading(false);
     }
   };
+
+  // ✅ sorting optional biar rapih (username A-Z)
+  const usersSorted = useMemo(() => {
+    const arr = [...(Array.isArray(users) ? users : [])];
+    arr.sort((a, b) => {
+      const ua = (a?.username ?? "").toString().toLowerCase();
+      const ub = (b?.username ?? "").toString().toLowerCase();
+      if (ua < ub) return -1;
+      if (ua > ub) return 1;
+      return 0;
+    });
+    return arr;
+  }, [users]);
+
+  const totalPages = Math.max(1, Math.ceil(usersSorted.length / PAGE_SIZE));
+
+  useEffect(() => {
+    setPage((p) => Math.min(p, totalPages));
+  }, [totalPages]);
+
+  const pageData = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return usersSorted.slice(start, start + PAGE_SIZE);
+  }, [usersSorted, page]);
 
   return (
     <div>
@@ -188,44 +220,99 @@ export default function UsersList() {
             disabled={loading}
           />
 
-          <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse" }}>
-            <thead>
-              <tr style={{ background: "#eff6ff", color: "#1e3a8a" }}>
-                <th align="left">Username</th>
-                <th align="left">Status</th>
-                <th align="left">Aksi</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((u) => (
-                <tr key={u.id} style={{ borderBottom: "1px solid #e0e7ff" }}>
-                  <td>
-                    <b>{u.username}</b>
-                    <div style={{ fontSize: 12, color: "#64748b" }}>role: {u.role}</div>
-                  </td>
-                  <td>
-                    <span style={badge(!!u.is_active)}>
-                      {u.is_active ? "Aktif" : "Nonaktif"}
-                    </span>
-                  </td>
-                  <td style={{ display: "flex", gap: 8 }}>
-                    <button style={btn()} onClick={() => onToggle(u)} disabled={loading}>
-                      {u.is_active ? "Nonaktifkan" : "Aktifkan"}
-                    </button>
-                    <button style={btnDanger()} onClick={() => onDelete(u)} disabled={loading}>
-                      Hapus
-                    </button>
-                  </td>
+          {/* ✅ DataTable wrapper: scroll + max height */}
+          <div
+            style={{
+              border: "1px solid #e0e7ff",
+              borderRadius: 12,
+              overflow: "auto",
+              maxHeight: 420, // ✅ bisa scroll
+              background: "#fff",
+            }}
+          >
+            <table width="100%" cellPadding="10" style={{ borderCollapse: "collapse", minWidth: 520 }}>
+              <thead>
+                <tr style={{ background: "#eff6ff", color: "#1e3a8a", position: "sticky", top: 0 }}>
+                  <th align="left">Username</th>
+                  <th align="left">Status</th>
+                  <th align="left">Aksi</th>
                 </tr>
-              ))}
+              </thead>
+              <tbody>
+                {pageData.map((u) => (
+                  <tr key={u.id} style={{ borderBottom: "1px solid #e0e7ff" }}>
+                    <td>
+                      <b>{u.username}</b>
+                      <div style={{ fontSize: 12, color: "#64748b" }}>role: {u.role}</div>
+                    </td>
+                    <td>
+                      <span style={badge(!!u.is_active)}>{u.is_active ? "Aktif" : "Nonaktif"}</span>
+                    </td>
+                    <td style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button style={btn()} onClick={() => onToggle(u)} disabled={loading} type="button">
+                        {u.is_active ? "Nonaktifkan" : "Aktifkan"}
+                      </button>
+                      <button style={btnDanger()} onClick={() => onDelete(u)} disabled={loading} type="button">
+                        Hapus
+                      </button>
+                    </td>
+                  </tr>
+                ))}
 
-              {!users.length && !loading && (
-                <tr>
-                  <td colSpan="3">Belum ada data.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                {!usersSorted.length && !loading && (
+                  <tr>
+                    <td colSpan="3">Belum ada data.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* ✅ Pagination 10 */}
+          {usersSorted.length > 0 && (
+            <div
+              style={{
+                marginTop: 10,
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ color: "#64748b", fontWeight: 700, fontSize: 13 }}>
+                Menampilkan {(page - 1) * PAGE_SIZE + 1}-
+                {Math.min(usersSorted.length, page * PAGE_SIZE)} dari {usersSorted.length} (Hal {page}/{totalPages})
+              </div>
+
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  style={{
+                    ...btn(),
+                    opacity: page === 1 ? 0.6 : 1,
+                    cursor: page === 1 ? "not-allowed" : "pointer",
+                  }}
+                  disabled={page === 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  type="button"
+                >
+                  Prev
+                </button>
+                <button
+                  style={{
+                    ...btn(),
+                    opacity: page === totalPages ? 0.6 : 1,
+                    cursor: page === totalPages ? "not-allowed" : "pointer",
+                  }}
+                  disabled={page === totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  type="button"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

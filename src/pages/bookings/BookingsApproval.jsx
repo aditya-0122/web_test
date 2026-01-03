@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../../services/api";
 
 /* ======================================================
@@ -7,6 +7,7 @@ import { api } from "../../services/api";
 const pad2 = (n) => String(n).padStart(2, "0");
 
 const toLocalInputValue = (date) => {
+  // device-local datetime-local
   const y = date.getFullYear();
   const m = pad2(date.getMonth() + 1);
   const d = pad2(date.getDate());
@@ -15,10 +16,79 @@ const toLocalInputValue = (date) => {
   return `${y}-${m}-${d}T${hh}:${mm}`;
 };
 
-const localInputToIso = (v) => {
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
+/**
+ * Parse date safely from:
+ * - ISO (2026-01-03T10:00:00.000Z)
+ * - SQL-ish (2026-01-03 10:00:00) -> normalized to ISO-like
+ * Returns Date or null.
+ */
+const parseDateSafe = (s) => {
+  if (!s) return null;
+  const str = String(s).trim();
+  if (!str) return null;
+
+  const normalized = str.includes("T") ? str : str.replace(" ", "T");
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+/**
+ * ✅ FIXED WIB INPUT VALUE
+ * Menghasilkan string "YYYY-MM-DDTHH:mm" yang merepresentasikan waktu WIB (Asia/Jakarta),
+ * meskipun device admin bukan WIB.
+ *
+ * Input: Date object (biasanya hasil parse ISO Z / SQL)
+ * Output: string untuk <input type="datetime-local" />
+ */
+const toWibInputValueFromDate = (d) => {
+  if (!(d instanceof Date) || Number.isNaN(d.getTime())) return toLocalInputValue(new Date());
+
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+
+  const get = (type) => parts.find((p) => p.type === type)?.value || "00";
+  const y = get("year");
+  const m = get("month");
+  const day = get("day");
+  const hh = get("hour");
+  const mm = get("minute");
+  return `${y}-${m}-${day}T${hh}:${mm}`;
+};
+
+/**
+ * ✅ WIB INPUT -> ISO UTC
+ * Input datetime-local dianggap sebagai WIB, lalu dikonversi ke ISO UTC untuk dikirim ke backend.
+ *
+ * Contoh:
+ *   "2026-01-04T02:10" (WIB) -> "2026-01-03T19:10:00.000Z"
+ */
+const wibInputToIsoUtc = (v) => {
+  if (!v) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+
+  // expected "YYYY-MM-DDTHH:mm"
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
+  if (!m) return null;
+
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const hh = Number(m[4]);
+  const mm = Number(m[5]);
+
+  // Convert WIB(+07) to UTC by subtracting 7 hours
+  const utcMs = Date.UTC(y, mo - 1, d, hh - 7, mm, 0, 0);
+  const dt = new Date(utcMs);
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString();
 };
 
 const safeStr = (v, fb = "-") => {
@@ -38,9 +108,29 @@ const unwrapList = (res) => {
   return [];
 };
 
-const getPlate = (b) => safeStr(b?.damageReport?.vehicle?.plate_number);
-const getDriver = (b) => safeStr(b?.damageReport?.driver?.username);
-const getReportId = (b) => safeInt(b?.damageReport?.id);
+/**
+ * ✅ Format tampil WIB untuk user (id-ID)
+ */
+const formatWib = (v) => {
+  const d = parseDateSafe(v);
+  return d
+    ? d.toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })
+    : "-";
+};
+
+/* ======================================================
+   Data access (safe damageReport / damage_report)
+====================================================== */
+const getDamageReport = (b) => b?.damageReport ?? b?.damage_report ?? null;
+
+const getPlate = (b) =>
+  safeStr(getDamageReport(b)?.vehicle?.plate_number);
+
+const getDriver = (b) =>
+  safeStr(getDamageReport(b)?.driver?.username);
+
+const getReportId = (b) =>
+  safeInt(getDamageReport(b)?.id);
 
 /* ======================================================
    UI Components (simple)
@@ -79,18 +169,32 @@ export default function BookingsApproval() {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(null);
 
-  // UI field: jadwal final admin (scheduled_at)
-  const [scheduledAt, setScheduledAt] = useState(toLocalInputValue(new Date()));
+  // UI field: jadwal final admin (scheduled_at) — ✅ fixed WIB
+  const [scheduledAt, setScheduledAt] = useState(
+    toWibInputValueFromDate(new Date())
+  );
 
-  // UI field: estimated_finish_at (opsional)
+  // UI field: estimated_finish_at — ✅ fixed WIB
   const [estFinish, setEstFinish] = useState(
-    toLocalInputValue(new Date(Date.now() + 3600000))
+    toWibInputValueFromDate(new Date(Date.now() + 3600000))
   );
 
   // optional UI (kalau backend belum support queue_number, jangan kirim)
   const [queueNo, setQueueNo] = useState("");
 
   const [noteAdmin, setNoteAdmin] = useState("");
+
+  /* ======================================================
+     Derived (for debug display submit ISO)
+  ====================================================== */
+  const scheduledSubmitIso = useMemo(
+    () => wibInputToIsoUtc(scheduledAt),
+    [scheduledAt]
+  );
+  const finishSubmitIso = useMemo(
+    () => wibInputToIsoUtc(estFinish),
+    [estFinish]
+  );
 
   /* ======================================================
      LOAD DATA
@@ -102,7 +206,7 @@ export default function BookingsApproval() {
       const res = await api.get("/admin/bookings", { params: { status } });
       setItems(unwrapList(res.data));
     } catch (e) {
-      setErr(e.message || "Gagal memuat data");
+      setErr(e?.message || "Gagal memuat data");
     } finally {
       setLoading(false);
     }
@@ -110,6 +214,7 @@ export default function BookingsApproval() {
 
   useEffect(() => {
     load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
   /* ======================================================
@@ -118,34 +223,33 @@ export default function BookingsApproval() {
   const openApprove = (b) => {
     setActive(b);
 
-    // kalau backend punya scheduled_at, isi default dari situ
-    const existingScheduled = b.scheduled_at ? new Date(b.scheduled_at) : new Date();
-    setScheduledAt(toLocalInputValue(existingScheduled));
+    // scheduled_at (safe parse) -> ✅ fixed WIB input
+    const existingScheduled = parseDateSafe(b?.scheduled_at) || new Date();
+    setScheduledAt(toWibInputValueFromDate(existingScheduled));
 
-    // kalau backend punya estimated_finish_at, isi default dari situ
-    const existingFinish = b.estimated_finish_at
-      ? new Date(b.estimated_finish_at)
-      : new Date(Date.now() + 3600000);
-    setEstFinish(toLocalInputValue(existingFinish));
+    // estimated_finish_at (safe parse) -> ✅ fixed WIB input
+    const existingFinish =
+      parseDateSafe(b?.estimated_finish_at) || new Date(Date.now() + 3600000);
+    setEstFinish(toWibInputValueFromDate(existingFinish));
 
     // hanya display (jangan kirim kalau DB belum ada kolomnya)
-    setQueueNo(b.queue_number ? String(b.queue_number) : "");
+    setQueueNo(b?.queue_number ? String(b.queue_number) : "");
 
-    setNoteAdmin(b.note_admin || "");
+    setNoteAdmin(b?.note_admin || "");
     setOpen(true);
   };
 
   const approve = async () => {
     if (!active) return;
 
-    const scheduledIso = localInputToIso(scheduledAt);
-    const finishIso = localInputToIso(estFinish);
+    // ✅ submit tetap ISO UTC (backend)
+    const scheduledIso = wibInputToIsoUtc(scheduledAt);
+    const finishIso = wibInputToIsoUtc(estFinish);
 
     if (!scheduledIso) return alert("Jadwal final tidak valid");
     if (!finishIso) return alert("Estimasi selesai tidak valid");
 
     try {
-      // ✅ FIX: sesuai migration kamu
       await api.post(`/admin/bookings/${active.id}/approve`, {
         scheduled_at: scheduledIso,
         estimated_finish_at: finishIso,
@@ -158,7 +262,7 @@ export default function BookingsApproval() {
       setActive(null);
       load();
     } catch (e) {
-      alert(e.message);
+      alert(e?.message || "Gagal approve booking");
     }
   };
 
@@ -169,7 +273,7 @@ export default function BookingsApproval() {
       await api.post(`/admin/bookings/${b.id}/cancel`);
       load();
     } catch (e) {
-      alert(e.message);
+      alert(e?.message || "Gagal cancel booking");
     }
   };
 
@@ -210,9 +314,15 @@ export default function BookingsApproval() {
               <b>{getPlate(b)}</b> • Report #{getReportId(b)}
             </div>
             <div>Driver: {getDriver(b)}</div>
-            <div>Status: {b.status}</div>
-            <div>scheduled_at: {safeStr(b.scheduled_at)}</div>
-            <div>estimated_finish_at: {safeStr(b.estimated_finish_at)}</div>
+            <div>Status: {safeStr(b.status)}</div>
+
+            {/* ✅ tampil WIB agar “sinkron” dengan mobile */}
+            <div>preferred_at (WIB): {formatWib(b.preferred_at)}</div>
+            <div>requested_at (WIB): {formatWib(b.requested_at)}</div>
+            <div>scheduled_at (WIB): {formatWib(b.scheduled_at)}</div>
+            <div>
+              estimated_finish_at (WIB): {formatWib(b.estimated_finish_at)}
+            </div>
 
             <div style={{ marginTop: 10, display: "flex", gap: 8 }}>
               <Button onClick={() => openApprove(b)}>Approve / Set Jadwal</Button>
@@ -240,7 +350,7 @@ export default function BookingsApproval() {
               background: "#fff",
               padding: 20,
               borderRadius: 14,
-              width: 420,
+              width: 440,
             }}
           >
             <h3>Approve Booking #{active?.id}</h3>
@@ -250,8 +360,13 @@ export default function BookingsApproval() {
               <b>estimated_finish_at</b>
             </div>
 
+            {/* info preferensi driver (read-only) */}
+            <div style={{ fontSize: 13, marginBottom: 10 }}>
+              Preferensi driver (WIB): <b>{formatWib(active?.preferred_at)}</b>
+            </div>
+
             <label style={{ display: "block", fontWeight: 700, marginBottom: 4 }}>
-              Jadwal final (scheduled_at)
+              Jadwal final (scheduled_at) — input WIB
             </label>
             <input
               type="datetime-local"
@@ -261,7 +376,7 @@ export default function BookingsApproval() {
             />
 
             <label style={{ display: "block", fontWeight: 700, marginBottom: 4 }}>
-              Estimasi selesai (estimated_finish_at)
+              Estimasi selesai (estimated_finish_at) — input WIB
             </label>
             <input
               type="datetime-local"
@@ -290,6 +405,12 @@ export default function BookingsApproval() {
                 Batal
               </Button>
               <Button onClick={approve}>Simpan</Button>
+            </div>
+
+            {/* debug kecil biar kamu gampang cek sinkron */}
+            <div style={{ marginTop: 12, fontSize: 12, opacity: 0.75 }}>
+              <div>Submit scheduled_at (UTC): {safeStr(scheduledSubmitIso)}</div>
+              <div>Submit estimated_finish_at (UTC): {safeStr(finishSubmitIso)}</div>
             </div>
           </div>
         </div>
